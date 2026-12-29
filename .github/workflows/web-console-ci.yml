@@ -24,7 +24,7 @@ jobs:
 
       - name: Install dependencies
         working-directory: clients/web
-        run: npm ci
+        run: npm ci --workspaces=false
 
       - name: TypeScript typecheck
         working-directory: clients/web
