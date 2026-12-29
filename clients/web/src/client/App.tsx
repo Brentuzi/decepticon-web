@@ -22,6 +22,7 @@ import type {
   AssistantInfo,
   BundleInfo,
   EngagementSummary,
+  LLMProfileItem,
   SystemHealth,
 } from "../shared/types.js";
 import { api } from "./api.js";
@@ -81,6 +82,7 @@ export function App() {
   const [assistants, setAssistants] = useState<AssistantInfo[]>([]);
   const [bundles, setBundles] = useState<BundleInfo[]>([]);
   const [models, setModels] = useState<Array<{ id: string; provider?: string }>>([]);
+  const [llmProfiles, setLlmProfiles] = useState<LLMProfileItem[]>([]);
   const [modelOverride, setModelOverride] = useState<string>("");
   const [engagements, setEngagements] = useState<EngagementSummary[]>([]);
   const [selectedEngagement, setSelectedEngagement] = useState<EngagementSummary | null>(null);
@@ -118,17 +120,19 @@ export function App() {
   }, []);
 
   const loadWorkspaceContext = async () => {
-    const [h, asst, mdl, eng, fnd] = await Promise.all([
+    const [h, asst, mdl, eng, fnd, prof] = await Promise.all([
       api.getHealth(),
       api.getAssistants(),
       api.getModels(),
       api.getEngagements(),
       api.getFindings().catch(() => ({ findings: [] })),
+      api.getLlmProfiles().catch(() => ({ profiles: [] as LLMProfileItem[] })),
     ]);
     setHealth(h);
     setAssistants(asst.assistants);
     setBundles(asst.bundles);
     setModels(mdl.models);
+    setLlmProfiles(prof.profiles);
     setEngagements(eng.engagements);
     setFindingsCount(fnd.findings.length);
     setSelectedEngagement((prev) => {
@@ -237,9 +241,9 @@ export function App() {
   ];
 
   const systemNav: Array<{ id: ActiveTab; label: string; icon: React.ReactNode }> = [
-    { id: "agents", label: lang === "ru" ? "Агенты и LLM" : "Agents & LLM", icon: <Bot size={16} /> },
-    { id: "credentials", label: lang === "ru" ? "Ключи и Креды" : "API Keys & Creds", icon: <KeyRound size={16} /> },
-    { id: "logs", label: lang === "ru" ? "Контейнеры и Логи" : "Containers & Logs", icon: <ScrollText size={16} /> },
+    { id: "credentials", label: lang === "ru" ? "LLM и Профили" : "LLM", icon: <KeyRound size={16} /> },
+    { id: "agents", label: lang === "ru" ? "Агенты" : "Agents", icon: <Bot size={16} /> },
+    { id: "logs", label: lang === "ru" ? "Контейнеры и Логи" : "Logs & Stack", icon: <ScrollText size={16} /> },
     { id: "system", label: lang === "ru" ? "Настройки" : "System Settings", icon: <Settings size={16} /> },
   ];
 
@@ -420,6 +424,8 @@ export function App() {
               assistants={assistants}
               bundles={bundles}
               modelOverride={modelOverride}
+              llmProfiles={llmProfiles}
+              onModelOverride={setModelOverride}
               demoMode={isDemo}
               initialThreadId={chatThreadId}
               initialAssistantId={chatAssistantId}
@@ -525,6 +531,7 @@ export function App() {
             <CredentialsTab
               lang={lang}
               onUserUpdated={(user) => setCurrentUser(user)}
+              onProfilesChanged={setLlmProfiles}
             />
           )}
 

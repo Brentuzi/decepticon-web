@@ -17,6 +17,7 @@ import type {
   AssistantInfo,
   BundleInfo,
   EngagementSummary,
+  LLMProfileItem,
   ThreadSummary,
 } from "../../shared/types.js";
 import { deriveOpplan } from "../../shared/opplan.js";
@@ -30,6 +31,8 @@ interface Props {
   assistants: AssistantInfo[];
   bundles: BundleInfo[];
   modelOverride: string;
+  llmProfiles: LLMProfileItem[];
+  onModelOverride: (m: string) => void;
   demoMode: boolean;
   initialThreadId?: string | null;
   initialAssistantId?: string | null;
@@ -115,6 +118,8 @@ export function OperationsTab({
   engagement,
   assistants,
   modelOverride,
+  llmProfiles,
+  onModelOverride,
   demoMode,
   initialThreadId,
   initialAssistantId,
@@ -670,8 +675,28 @@ export function OperationsTab({
               </div>
             )}
           </form>
-          <div style={{ marginTop: 6, fontSize: 11.5, color: "var(--text-muted)", display: "flex", gap: 12 }}>
-            <span>Model: {modelOverride || "Auto (Decepticon tier)"}</span>
+          <div style={{ marginTop: 7, fontSize: 11.5, color: "var(--text-muted)", display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
+            <label style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+              <span>★</span>
+              <select
+                className="select"
+                style={{ padding: "2px 8px", fontSize: 11.5, height: 26 }}
+                value={modelOverride}
+                disabled={streaming}
+                onChange={(e) => onModelOverride(e.target.value)}
+              >
+                <option value="">
+                  {llmProfiles.find((p) => p.active)
+                    ? `${llmProfiles.find((p) => p.active)!.name} (Active)`
+                    : "Auto (Decepticon tier)"}
+                </option>
+                {llmProfiles.map((p) => (
+                  <option key={p.id} value={p.model}>
+                    {p.name} — {p.model}
+                  </option>
+                ))}
+              </select>
+            </label>
             <span>Scope: {engagement?.slug || "unscoped"}</span>
           </div>
         </div>

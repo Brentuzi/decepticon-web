@@ -207,3 +207,36 @@ export interface FindingItem {
   updatedAt: string;
   content: string;
 }
+
+export type LLMProviderPreset =
+  | "anthropic"
+  | "openai"
+  | "gemini"
+  | "openrouter"
+  | "deepseek"
+  | "xai"
+  | "mistral"
+  | "groq"
+  | "nvidia"
+  | "openai-compat"
+  | "ollama";
+
+export type ReasoningEffort = "auto" | "low" | "medium" | "high" | "max";
+
+export interface LLMProfileItem {
+  id: string;
+  name: string;
+  provider: LLMProviderPreset;
+  model: string;
+  baseUrl?: string;
+  effort: ReasoningEffort;
+  timeoutSec: number;
+  priority: number;
+  active: boolean;
+  hasKey: boolean;
+  apiKeyHint: string;
+  health: "healthy" | "error" | "no_key" | "untested";
+  lastError?: string;
+  lastLatencyMs?: number;
+  updatedAt: string;
+}

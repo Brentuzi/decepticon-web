@@ -14,6 +14,7 @@ import { DemoEngine } from "./demoEngine.js";
 import { DockerStackManager } from "./dockerClient.js";
 import { testCredentialKey } from "./keyTester.js";
 import { LiteLLMClient } from "./litellmClient.js";
+import { LLMProfileStore, PROVIDER_PRESETS } from "./llmProfileStore.js";
 import { Neo4jGraphClient } from "./neo4jClient.js";
 import { buildHtmlAssessmentReport } from "./reportExporter.js";
 import { SandboxWorkspaceClient } from "./sandboxClient.js";
@@ -41,6 +42,7 @@ export function createApp(config: AppConfig): Express {
   const neo4j = new Neo4jGraphClient(config);
   const sandbox = new SandboxWorkspaceClient(config);
   const litellm = new LiteLLMClient(config);
+  const llmProfiles = new LLMProfileStore(config);
   const docker = new DockerStackManager(config);
   const demo = new DemoEngine();
 
@@ -184,6 +186,75 @@ export function createApp(config: AppConfig): Express {
       return;
     }
     const result = await testCredentialKey(config, key, value, baseUrl);
+    res.json(result);
+  });
+
+  // ── ARTEX-style LLM Profile Cards & Live Model Discovery ──────
+  app.get("/api/llm/profiles", async (_req: Request, res: Response) => {
+    const data = await llmProfiles.list();
+    res.json({ ...data, presets: Object.values(PROVIDER_PRESETS) });
+  });
+
+  app.post("/api/llm/profiles", async (req: Request, res: Response) => {
+    try {
+      const profile = await llmProfiles.create(req.body ?? {});
+      res.status(201).json({ profile });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Failed to create profile" });
+    }
+  });
+
+  app.put("/api/llm/profiles/:id", async (req: Request, res: Response) => {
+    try {
+      const profile = await llmProfiles.update(String(req.params.id), req.body ?? {});
+      res.json({ profile });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Failed to update profile" });
+    }
+  });
+
+  app.delete("/api/llm/profiles/:id", async (req: Request, res: Response) => {
+    try {
+      const profiles = await llmProfiles.remove(String(req.params.id));
+      res.json({ profiles });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Failed to delete profile" });
+    }
+  });
+
+  app.post("/api/llm/profiles/:id/activate", async (req: Request, res: Response) => {
+    try {
+      const profiles = await llmProfiles.activate(String(req.params.id));
+      res.json({ profiles });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Failed to activate profile" });
+    }
+  });
+
+  app.post("/api/llm/profiles/:id/test", async (req: Request, res: Response) => {
+    try {
+      const result = await llmProfiles.testProfile(String(req.params.id));
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Failed to test profile" });
+    }
+  });
+
+  app.post("/api/llm/reorder", async (req: Request, res: Response) => {
+    try {
+      const { orderedIds = [], decepticonProfile } = (req.body ?? {}) as {
+        orderedIds?: string[];
+        decepticonProfile?: string;
+      };
+      const profiles = await llmProfiles.reorderAndTier(orderedIds, decepticonProfile);
+      res.json({ profiles });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Failed to save policy" });
+    }
+  });
+
+  app.post("/api/llm/fetch-models", async (req: Request, res: Response) => {
+    const result = await llmProfiles.fetchProviderModels(req.body ?? {});
     res.json(result);
   });
 

@@ -6,6 +6,9 @@ import type {
   BundleInfo,
   EngagementSummary,
   FindingItem,
+  LLMProfileItem,
+  LLMProviderPreset,
+  ReasoningEffort,
   RoEDocument,
   SystemHealth,
   ThreadSummary,
@@ -120,6 +123,92 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+
+  getLlmProfiles: () =>
+    jsonFetch<{
+      profiles: LLMProfileItem[];
+      decepticonProfile: string;
+      envFile: string;
+      presets: Array<{
+        id: LLMProviderPreset;
+        label: string;
+        badge: string;
+        envKey: string;
+        needsKey: boolean;
+        needsBaseUrl: boolean;
+        defaultBaseUrl?: string;
+        suggestedModels: string[];
+      }>;
+    }>("/api/llm/profiles"),
+
+  createLlmProfile: (payload: {
+    name: string;
+    provider: LLMProviderPreset;
+    model: string;
+    baseUrl?: string;
+    apiKey?: string;
+    effort?: ReasoningEffort;
+    timeoutSec?: number;
+    setActive?: boolean;
+  }) =>
+    jsonFetch<{ profile: LLMProfileItem }>("/api/llm/profiles", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  updateLlmProfile: (
+    id: string,
+    payload: Partial<{
+      name: string;
+      provider: LLMProviderPreset;
+      model: string;
+      baseUrl: string;
+      apiKey: string;
+      effort: ReasoningEffort;
+      timeoutSec: number;
+    }>,
+  ) =>
+    jsonFetch<{ profile: LLMProfileItem }>(`/api/llm/profiles/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+
+  deleteLlmProfile: (id: string) =>
+    jsonFetch<{ profiles: LLMProfileItem[] }>(`/api/llm/profiles/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+
+  activateLlmProfile: (id: string) =>
+    jsonFetch<{ profiles: LLMProfileItem[] }>(
+      `/api/llm/profiles/${encodeURIComponent(id)}/activate`,
+      { method: "POST" },
+    ),
+
+  testLlmProfile: (id: string) =>
+    jsonFetch<{ profile: LLMProfileItem; ok: boolean; detail: string }>(
+      `/api/llm/profiles/${encodeURIComponent(id)}/test`,
+      { method: "POST" },
+    ),
+
+  reorderLlmProfiles: (orderedIds: string[], decepticonProfile?: string) =>
+    jsonFetch<{ profiles: LLMProfileItem[] }>("/api/llm/reorder", {
+      method: "POST",
+      body: JSON.stringify({ orderedIds, decepticonProfile }),
+    }),
+
+  fetchProviderModels: (payload: {
+    provider: LLMProviderPreset;
+    apiKey?: string;
+    profileId?: string;
+    baseUrl?: string;
+  }) =>
+    jsonFetch<{ ok: boolean; models: string[]; latencyMs: number; detail: string }>(
+      "/api/llm/fetch-models",
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+    ),
 
   getSpendMetrics: () =>
     jsonFetch<{

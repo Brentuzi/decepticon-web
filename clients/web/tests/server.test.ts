@@ -293,6 +293,38 @@ describe("Express Gateway API, Auth, RoE Provisioning & Demo Stream", () => {
     expect(badKeyTest.status).toBe(200);
     expect(badKeyTest.body.ok).toBe(false);
 
+    // ARTEX-style LLM Profile Cards CRUD + activation + fallback sync
+    const p1 = await agent.post("/api/llm/profiles").send({
+      name: "Claude Primary",
+      provider: "anthropic",
+      model: "claude-sonnet-4-6",
+      apiKey: "sk-ant-primary-998877",
+      effort: "high",
+      setActive: true,
+    });
+    expect(p1.status).toBe(201);
+    expect(p1.body.profile.active).toBe(true);
+    expect(p1.body.profile.apiKeyHint).toBe("...8877");
+
+    const p2 = await agent.post("/api/llm/profiles").send({
+      name: "DeepSeek Backup",
+      provider: "deepseek",
+      model: "deepseek-reasoner",
+      apiKey: "sk-ds-backup-4455",
+      effort: "medium",
+    });
+    expect(p2.status).toBe(201);
+    expect(p2.body.profile.active).toBe(false);
+
+    const act = await agent.post(`/api/llm/profiles/${p2.body.profile.id}/activate`);
+    expect(act.status).toBe(200);
+    const activeAfter = act.body.profiles.find((p: { active: boolean }) => p.active);
+    expect(activeAfter.id).toBe(p2.body.profile.id);
+
+    const envRaw = await fs.readFile(path.join(wsDir, "decepticon.env"), "utf-8");
+    expect(envRaw).toContain("DEEPSEEK_API_KEY=sk-ds-backup-4455");
+    expect(envRaw).toContain("DECEPTICON_LLM__FALLBACK_MODELS=");
+
     // Demo SSE stream emits run metadata and agent events
     const streamRes = await agent
       .post("/api/threads/demo-thread-001/stream")
