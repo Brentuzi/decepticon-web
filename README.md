@@ -94,3 +94,6 @@ This repository is distributed under the **[Apache License 2.0](LICENSE)**.
 - Upstream project: **[BitterSecurity/Decepticon](https://github.com/BitterSecurity/Decepticon)** (Copyright 2025 BitterSecurity, Apache-2.0).
 - All original `LICENSE` and [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md) notices are retained verbatim; modifications are documented in [`NOTICE`](NOTICE) pursuant to Apache-2.0 §4.
 - This is an independent community distribution and is not affiliated with or endorsed by BitterSecurity.
+
+
+<img width="1712" height="966" alt="image" src="https://github.com/user-attachments/assets/467c5138-47ac-451a-a1ff-d47276e53dc3" />
