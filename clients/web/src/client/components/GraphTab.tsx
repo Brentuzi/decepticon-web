@@ -1,6 +1,44 @@
-import { useEffect, useMemo, useState } from "react";
-import { Maximize2, Minus, Plus, RefreshCw, Search } from "lucide-react";
-import type { AttackGraphData, GraphNode, NodeLayer } from "../../shared/types.js";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  Background,
+  BackgroundVariant,
+  Controls,
+  Handle,
+  MarkerType,
+  MiniMap,
+  Panel,
+  Position,
+  ReactFlow,
+  ReactFlowProvider,
+  useEdgesState,
+  useNodesState,
+  useReactFlow,
+  type Edge as RFEdge,
+  type Node as RFNode,
+  type NodeProps,
+} from "@xyflow/react";
+import "@xyflow/react/dist/style.css";
+import {
+  Bug,
+  Cloud,
+  Cpu,
+  Crown,
+  FileCode,
+  Globe,
+  KeyRound,
+  LayoutGrid,
+  Network,
+  RefreshCw,
+  Search,
+  Server,
+  ShieldAlert,
+  ShieldCheck,
+  Table2,
+  Users,
+  X,
+  type LucideIcon,
+} from "lucide-react";
+import type { AttackGraphData, GraphEdge, GraphNode, NodeLayer } from "../../shared/types.js";
 import { api } from "../api.js";
 import type { Lang } from "../i18n.js";
 
@@ -10,63 +48,340 @@ interface Props {
   demoMode: boolean;
 }
 
-const LAYER_COLUMN: Record<NodeLayer, number> = {
-  infrastructure: 0,
-  code: 1,
-  vulnerability: 2,
-  analysis: 2,
-  identity: 3,
-  ad: 4,
-  progression: 5,
-  defense: 5,
-};
+interface NodeStyleMeta {
+  color: string;
+  icon: LucideIcon;
+  category: string;
+}
 
-const LAYER_COLOR: Record<NodeLayer, string> = {
-  infrastructure: "#3b82f6",
-  code: "#6366f1",
-  vulnerability: "#ef4444",
-  analysis: "#f59e0b",
-  identity: "#eab308",
-  ad: "#8b5cf6",
-  progression: "#10b981",
-  defense: "#14b8a6",
-};
+function getNodeMeta(kind: string, layer: NodeLayer, severity?: GraphNode["severity"]): NodeStyleMeta {
+  if (severity === "critical") {
+    return {
+      color: "#ef4444",
+      icon: kind === "CrownJewel" ? Crown : kind === "Finding" ? ShieldAlert : Bug,
+      category: "Critical",
+    };
+  }
+  switch (kind) {
+    case "Network":
+      return { color: "#64748b", icon: Network, category: "Network" };
+    case "Domain":
+    case "URL":
+      return { color: "#3b82f6", icon: Globe, category: "Domain" };
+    case "Host":
+    case "Container":
+      return { color: "#0ea5e9", icon: Server, category: "Host" };
+    case "Service":
+    case "Technology":
+      return { color: "#6366f1", icon: Cpu, category: "Service" };
+    case "CloudResource":
+      return { color: "#06b6d4", icon: Cloud, category: "Cloud" };
+    case "Vulnerability":
+    case "CVE":
+    case "Misconfiguration":
+    case "Weakness":
+      return { color: "#ef4444", icon: Bug, category: "Vulnerability" };
+    case "Credential":
+    case "Secret":
+    case "Session":
+      return { color: "#f59e0b", icon: KeyRound, category: "Credential" };
+    case "CrownJewel":
+      return { color: "#ec4899", icon: Crown, category: "Crown Jewel" };
+    case "Finding":
+      return { color: "#10b981", icon: ShieldAlert, category: "Finding" };
+    case "DetectionFired":
+    case "DefenseAction":
+      return { color: "#14b8a6", icon: ShieldCheck, category: "Defense" };
+    default:
+      if (layer === "ad") return { color: "#8b5cf6", icon: Users, category: "Active Directory" };
+      if (layer === "code") return { color: "#6366f1", icon: FileCode, category: "Code" };
+      if (layer === "identity") return { color: "#f59e0b", icon: KeyRound, category: "Identity" };
+      if (layer === "vulnerability") return { color: "#ef4444", icon: Bug, category: "Vulnerability" };
+      return { color: "#3b82f6", icon: Server, category: "Asset" };
+  }
+}
 
-const CARD_W = 196;
-const CARD_H = 62;
+function getEdgeColor(kind: string): string {
+  const k = kind.toUpperCase();
+  if (k.includes("VULN") || k.includes("EXPLOIT") || k.includes("ESCALATE")) return "#ef4444";
+  if (k.includes("CRED") || k.includes("YIELD") || k.includes("AUTH") || k.includes("LEAK")) return "#f59e0b";
+  if (k.includes("VERIF") || k.includes("PROVE")) return "#10b981";
+  if (k.includes("EXPOS") || k.includes("RUN") || k.includes("HOST")) return "#6366f1";
+  return "#94a3b8";
+}
 
-export function GraphTab({ lang, engagementSlug, demoMode }: Props) {
+function nodeSubtitle(node: GraphNode): string {
+  const p = node.props;
+  if (p.cvss) return `CVSS ${p.cvss}${p.cwe ? ` · ${p.cwe}` : ""}`;
+  if (p.port && p.product) return `:${p.port} · ${p.product}`;
+  if (p.ip && p.os) return `${p.ip} · ${p.os}`;
+  if (p.cidr) return String(p.cidr);
+  if (p.type && p.source) return `${p.type} (${p.source})`;
+  if (p.provider && p.access) return `${p.provider} · ${p.access}`;
+  if (p.spn) return String(p.spn);
+  if (p.artifact) return String(p.artifact);
+  if (p.category) return String(p.category);
+  return node.layer;
+}
+
+type AttackRFNode = RFNode<{
+  graphNode: GraphNode;
+  accent: string;
+}>;
+
+function AttackNodeCard({ data, selected }: NodeProps<AttackRFNode>) {
+  const node = data.graphNode;
+  const meta = getNodeMeta(node.kind, node.layer, node.severity);
+  const Icon = meta.icon;
+  const sub = nodeSubtitle(node);
+
+  return (
+    <div className={`rf-attack-card ${selected ? "selected" : ""}`}>
+      <div className="rf-attack-stripe" style={{ background: meta.color }} />
+      <Handle
+        type="target"
+        position={Position.Left}
+        style={{
+          width: 7,
+          height: 7,
+          background: meta.color,
+          border: "1.5px solid var(--card)",
+        }}
+      />
+
+      <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 5 }}>
+        <span
+          style={{
+            width: 19,
+            height: 19,
+            borderRadius: 5,
+            background: meta.color,
+            color: "#fff",
+            display: "inline-grid",
+            placeItems: "center",
+            flexShrink: 0,
+          }}
+        >
+          <Icon size={11} />
+        </span>
+        <span
+          style={{
+            fontSize: 10.5,
+            fontWeight: 700,
+            color: "var(--text-dim)",
+            letterSpacing: "0.02em",
+            textTransform: "uppercase",
+            fontFamily: "var(--mono)",
+          }}
+        >
+          {node.kind}
+        </span>
+        {node.severity && (
+          <span
+            className={`status-pill ${node.severity}`}
+            style={{ marginLeft: "auto", padding: "1px 6px", fontSize: 10 }}
+          >
+            {node.severity}
+          </span>
+        )}
+      </div>
+
+      <div
+        style={{
+          fontWeight: 600,
+          fontSize: 12.5,
+          color: "var(--text)",
+          lineHeight: 1.32,
+          wordBreak: "break-word",
+          marginBottom: 4,
+        }}
+      >
+        {node.label}
+      </div>
+
+      <div
+        style={{
+          fontSize: 11,
+          color: "var(--text-muted)",
+          fontFamily: "var(--mono)",
+          overflow: "hidden",
+          textOverflow: "ellipsis",
+          whiteSpace: "nowrap",
+        }}
+      >
+        {sub}
+      </div>
+
+      <Handle
+        type="source"
+        position={Position.Right}
+        style={{
+          width: 7,
+          height: 7,
+          background: meta.color,
+          border: "1.5px solid var(--card)",
+        }}
+      />
+    </div>
+  );
+}
+
+const NODE_TYPES = { attackCard: AttackNodeCard };
+
+/**
+ * Computes a clean left-to-right topological DAG layout (safe against cycles)
+ * so nodes flow cleanly across kill-chain columns without overlapping.
+ */
+function buildReactFlowElements(
+  nodes: GraphNode[],
+  edges: GraphEdge[],
+): { rfNodes: AttackRFNode[]; rfEdges: RFEdge[] } {
+  const idSet = new Set(nodes.map((n) => n.id));
+  const outAdj = new Map<string, string[]>();
+  const inDeg = new Map<string, number>();
+
+  for (const n of nodes) {
+    outAdj.set(n.id, []);
+    inDeg.set(n.id, 0);
+  }
+  for (const e of edges) {
+    if (!idSet.has(e.src) || !idSet.has(e.dst) || e.src === e.dst) continue;
+    outAdj.get(e.src)!.push(e.dst);
+    inDeg.set(e.dst, (inDeg.get(e.dst) ?? 0) + 1);
+  }
+
+  // Longest-path rank calculation via Kahn BFS
+  const rank = new Map<string, number>();
+  const queue: string[] = [];
+  for (const n of nodes) {
+    if ((inDeg.get(n.id) ?? 0) === 0) {
+      rank.set(n.id, 0);
+      queue.push(n.id);
+    }
+  }
+
+  const visited = new Set<string>();
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    if (visited.has(cur)) continue;
+    visited.add(cur);
+    const curRank = rank.get(cur) ?? 0;
+    for (const nxt of outAdj.get(cur) ?? []) {
+      rank.set(nxt, Math.max(rank.get(nxt) ?? 0, curRank + 1));
+      const rem = (inDeg.get(nxt) ?? 1) - 1;
+      inDeg.set(nxt, rem);
+      if (rem <= 0) queue.push(nxt);
+    }
+  }
+
+  // Fallback rank for any nodes inside cycles
+  for (const n of nodes) {
+    if (!rank.has(n.id)) rank.set(n.id, 1);
+  }
+
+  // Group into vertical columns by rank
+  const cols = new Map<number, GraphNode[]>();
+  for (const n of nodes) {
+    const r = rank.get(n.id) ?? 0;
+    const list = cols.get(r) ?? [];
+    list.push(n);
+    cols.set(r, list);
+  }
+
+  const COL_GAP = 305;
+  const ROW_GAP = 114;
+  const rfNodes: AttackRFNode[] = [];
+
+  const maxColHeight = Math.max(...Array.from(cols.values(), (c) => c.length), 1);
+
+  for (const [colIdx, list] of cols.entries()) {
+    const colStartY = ((maxColHeight - list.length) * ROW_GAP) / 2;
+    list.forEach((n, rowIdx) => {
+      const meta = getNodeMeta(n.kind, n.layer, n.severity);
+      rfNodes.push({
+        id: n.id,
+        type: "attackCard",
+        position: {
+          x: colIdx * COL_GAP + 40,
+          y: colStartY + rowIdx * ROW_GAP + 40,
+        },
+        data: { graphNode: n, accent: meta.color },
+      });
+    });
+  }
+
+  const rfEdges: RFEdge[] = edges
+    .filter((e) => idSet.has(e.src) && idSet.has(e.dst))
+    .map((e) => {
+      const color = getEdgeColor(e.kind);
+      return {
+        id: e.id,
+        source: e.src,
+        target: e.dst,
+        label: e.kind.toLowerCase().replace(/_/g, " "),
+        type: "default",
+        animated: e.kind.includes("ESCALATE") || e.kind.includes("YIELD"),
+        style: { stroke: color, strokeWidth: 1.75 },
+        labelStyle: {
+          fill: "var(--text-muted)",
+          fontSize: 10,
+          fontFamily: "var(--mono)",
+        },
+        labelBgStyle: {
+          fill: "var(--card)",
+          fillOpacity: 0.88,
+        },
+        labelBgPadding: [4, 2] as [number, number],
+        labelBgBorderRadius: 4,
+        markerEnd: {
+          type: MarkerType.ArrowClosed,
+          color,
+          width: 16,
+          height: 16,
+        },
+      };
+    });
+
+  return { rfNodes, rfEdges };
+}
+
+function GraphCanvasInner({ lang, engagementSlug, demoMode }: Props) {
   const [graph, setGraph] = useState<AttackGraphData | null>(null);
   const [selectedNode, setSelectedNode] = useState<GraphNode | null>(null);
   const [filterLayer, setFilterLayer] = useState<string>("all");
   const [search, setSearch] = useState<string>("");
-  const [zoom, setZoom] = useState<number>(1);
+  const [viewMode, setViewMode] = useState<"graph" | "table">("graph");
   const [error, setError] = useState<string | null>(null);
 
-  const loadGraph = async () => {
+  const [rfNodes, setRfNodes, onNodesChange] = useNodesState<AttackRFNode>([]);
+  const [rfEdges, setRfEdges, onEdgesChange] = useEdgesState<RFEdge>([]);
+  const { fitView, setCenter, getNode } = useReactFlow();
+
+  const loadGraph = useCallback(async () => {
     setError(null);
     try {
       const data = await api.getGraph(engagementSlug);
       setGraph(data);
-      if (data.nodes.length > 0 && !selectedNode) {
-        setSelectedNode(data.nodes[0]);
-      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load Neo4j graph");
     }
-  };
+  }, [engagementSlug]);
 
   useEffect(() => {
     void loadGraph();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [engagementSlug, demoMode]);
+  }, [loadGraph, demoMode]);
 
   const filtered = useMemo(() => {
     if (!graph) return { nodes: [], edges: [] };
     const q = search.trim().toLowerCase();
     const nodes = graph.nodes.filter((n) => {
       if (filterLayer !== "all" && n.layer !== filterLayer) return false;
-      if (q && !n.label.toLowerCase().includes(q) && !n.kind.toLowerCase().includes(q)) {
+      if (
+        q &&
+        !n.label.toLowerCase().includes(q) &&
+        !n.kind.toLowerCase().includes(q) &&
+        !JSON.stringify(n.props).toLowerCase().includes(q)
+      ) {
         return false;
       }
       return true;
@@ -76,38 +391,35 @@ export function GraphTab({ lang, engagementSlug, demoMode }: Props) {
     return { nodes, edges };
   }, [graph, filterLayer, search]);
 
-  const layout = useMemo(() => {
-    const cols = new Map<number, GraphNode[]>();
-    for (const n of filtered.nodes) {
-      const col = LAYER_COLUMN[n.layer] ?? 0;
-      const list = cols.get(col) ?? [];
-      list.push(n);
-      cols.set(col, list);
-    }
+  const applyAutoLayout = useCallback(() => {
+    const { rfNodes: nextNodes, rfEdges: nextEdges } = buildReactFlowElements(
+      filtered.nodes,
+      filtered.edges,
+    );
+    setRfNodes(nextNodes);
+    setRfEdges(nextEdges);
+    setTimeout(() => {
+      void fitView({ padding: 0.22, duration: 280 });
+    }, 40);
+  }, [filtered.nodes, filtered.edges, setRfNodes, setRfEdges, fitView]);
 
-    const pos = new Map<string, { x: number; y: number }>();
-    let maxRows = 1;
-    for (const [col, list] of cols.entries()) {
-      maxRows = Math.max(maxRows, list.length);
-      list.forEach((n, idx) => {
-        pos.set(n.id, {
-          x: 40 + col * 255,
-          y: 110 + idx * 96,
-        });
-      });
-    }
+  useEffect(() => {
+    applyAutoLayout();
+  }, [applyAutoLayout]);
 
-    return {
-      pos,
-      width: 1620,
-      height: Math.max(580, 160 + maxRows * 96),
-    };
-  }, [filtered.nodes]);
+  const focusNodeById = (nodeId: string) => {
+    const found = graph?.nodes.find((n) => n.id === nodeId) ?? null;
+    if (found) setSelectedNode(found);
+    const rf = getNode(nodeId);
+    if (rf) {
+      void setCenter(rf.position.x + 116, rf.position.y + 38, { zoom: 1.05, duration: 320 });
+    }
+  };
 
   return (
     <div style={{ display: "flex", width: "100%", height: "100%", overflow: "hidden" }}>
       <div style={{ flex: 1, display: "flex", flexDirection: "column", overflow: "hidden" }}>
-        {/* Header Bar */}
+        {/* Clean Toolbar */}
         <div className="chat-header-bar">
           <div style={{ position: "relative", minWidth: 210 }}>
             <Search
@@ -143,285 +455,294 @@ export function GraphTab({ lang, engagementSlug, demoMode }: Props) {
             <option value="code">Code & Contracts</option>
           </select>
 
+          <div
+            style={{
+              display: "inline-flex",
+              padding: 2,
+              borderRadius: 8,
+              border: "1px solid var(--border)",
+              background: "var(--bg-subtle)",
+              gap: 2,
+            }}
+          >
+            <button
+              className="btn btn-sm"
+              style={{
+                border: "none",
+                background: viewMode === "graph" ? "var(--card)" : "transparent",
+                fontWeight: viewMode === "graph" ? 600 : 500,
+              }}
+              onClick={() => setViewMode("graph")}
+            >
+              <Network size={13} /> Graph
+            </button>
+            <button
+              className="btn btn-sm"
+              style={{
+                border: "none",
+                background: viewMode === "table" ? "var(--card)" : "transparent",
+                fontWeight: viewMode === "table" ? 600 : 500,
+              }}
+              onClick={() => setViewMode("table")}
+            >
+              <Table2 size={13} /> Assets
+            </button>
+          </div>
+
+          {viewMode === "graph" && (
+            <button className="btn btn-sm" onClick={applyAutoLayout}>
+              <LayoutGrid size={13} /> {lang === "ru" ? "Выровнять" : "Auto-layout"}
+            </button>
+          )}
+
           <button className="btn btn-sm" onClick={() => void loadGraph()}>
-            <RefreshCw size={13} /> {lang === "ru" ? "Обновить" : "Refresh"}
+            <RefreshCw size={13} />
           </button>
 
           {graph && (
             <span style={{ marginLeft: "auto", fontSize: 12, color: "var(--text-muted)" }}>
-              Nodes: <strong>{graph.stats.totalNodes}</strong> · Edges:{" "}
-              <strong>{graph.stats.totalEdges}</strong>
+              Nodes: <strong>{filtered.nodes.length}</strong> · Edges:{" "}
+              <strong>{filtered.edges.length}</strong>
             </span>
           )}
         </div>
 
         {error && (
-          <div style={{ padding: "8px 16px", background: "var(--crit-bg)", color: "var(--crit-fg)", fontSize: 12 }}>
+          <div
+            style={{
+              padding: "8px 16px",
+              background: "var(--crit-bg)",
+              color: "var(--crit-fg)",
+              fontSize: 12,
+            }}
+          >
             {error}
           </div>
         )}
 
-        {/* ARTEX-style Exploration Graph Canvas with Floating Legend & Zoom Stack */}
-        <div
-          style={{
-            flex: 1,
-            position: "relative",
-            overflow: "auto",
-            background: "var(--graph-bg)",
-          }}
-        >
-          {/* Floating Top-Left Legend Card (exact ARTEX touch) */}
-          <div
-            style={{
-              position: "sticky",
-              top: 14,
-              left: 14,
-              display: "inline-flex",
-              flexWrap: "wrap",
-              gap: 8,
-              padding: "8px 12px",
-              borderRadius: 10,
-              background: "var(--card)",
-              border: "1px solid var(--border)",
-              boxShadow: "var(--shadow-sm)",
-              margin: "14px 0 0 14px",
-              zIndex: 5,
-              fontSize: 11.5,
-            }}
-          >
-            {(
-              [
-                ["Infrastructure", "#3b82f6"],
-                ["Vulnerability", "#ef4444"],
-                ["Credential", "#eab308"],
-                ["Active Directory", "#8b5cf6"],
-                ["Finding / Goal", "#10b981"],
-              ] as const
-            ).map(([lbl, col]) => (
-              <span key={lbl} style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-                <span style={{ width: 9, height: 9, borderRadius: 3, background: col }} />
-                {lbl}
-              </span>
-            ))}
-          </div>
-
-          {filtered.nodes.length === 0 ? (
-            <div style={{ padding: 48, textAlign: "center", color: "var(--text-muted)" }}>
-              {lang === "ru"
-                ? "В графе Neo4j пока нет узлов для этой операции (включите Демо-стенд для примера)."
-                : "No attack graph nodes recorded in Neo4j yet (switch to Demo Sandbox for sample graph)."}
+        {/* Graph View (React Flow) vs Assets Table View */}
+        {viewMode === "table" ? (
+          <div className="page-scroll">
+            <div className="table-card">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Kind</th>
+                    <th>Asset / Label</th>
+                    <th>Layer</th>
+                    <th>Severity</th>
+                    <th>Details</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filtered.nodes.map((n) => (
+                    <tr
+                      key={n.id}
+                      style={{ cursor: "pointer" }}
+                      onClick={() => setSelectedNode(n)}
+                    >
+                      <td>
+                        <span className="status-pill">{n.kind}</span>
+                      </td>
+                      <td style={{ fontWeight: 600 }}>{n.label}</td>
+                      <td style={{ color: "var(--text-dim)" }}>{n.layer}</td>
+                      <td>
+                        {n.severity ? (
+                          <span className={`status-pill ${n.severity}`}>● {n.severity}</span>
+                        ) : (
+                          "—"
+                        )}
+                      </td>
+                      <td style={{ fontFamily: "var(--mono)", fontSize: 12, color: "var(--text-muted)" }}>
+                        {nodeSubtitle(n)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
-          ) : (
-            <svg
-              width={layout.width * zoom}
-              height={layout.height * zoom}
-              viewBox={`0 0 ${layout.width} ${layout.height}`}
-              style={{ display: "block" }}
-            >
-              <defs>
-                <pattern id="dotGrid" width="22" height="22" patternUnits="userSpaceOnUse">
-                  <circle cx="2" cy="2" r="1" fill="var(--graph-dot)" />
-                </pattern>
-                <marker
-                  id="artexArrow"
-                  viewBox="0 0 10 10"
-                  refX="8"
-                  refY="5"
-                  markerWidth="6"
-                  markerHeight="6"
-                  orient="auto-start-reverse"
-                >
-                  <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#94a3b8" />
-                </marker>
-              </defs>
-
-              <rect width={layout.width} height={layout.height} fill="url(#dotGrid)" />
-
-              {/* Curved Bezier Edges */}
-              {filtered.edges.map((e) => {
-                const a = layout.pos.get(e.src);
-                const b = layout.pos.get(e.dst);
-                if (!a || !b) return null;
-                const x1 = a.x + CARD_W;
-                const y1 = a.y + CARD_H / 2;
-                const x2 = b.x;
-                const y2 = b.y + CARD_H / 2;
-                const dx = Math.max(40, Math.abs(x2 - x1) * 0.45);
-                const pathD = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
-                const mx = (x1 + x2) / 2;
-                const my = (y1 + y2) / 2;
-                const edgeColor =
-                  e.kind.includes("VULN") || e.kind.includes("ESCALATE")
-                    ? "#ef4444"
-                    : e.kind.includes("CRED") || e.kind.includes("AUTH")
-                      ? "#eab308"
-                      : "#94a3b8";
-
-                return (
-                  <g key={e.id}>
-                    <path
-                      d={pathD}
-                      fill="none"
-                      stroke={edgeColor}
-                      strokeOpacity={0.65}
-                      strokeWidth={1.6}
-                      markerEnd="url(#artexArrow)"
-                    />
-                    <text
-                      x={mx}
-                      y={my - 5}
-                      textAnchor="middle"
-                      fill="var(--text-muted)"
-                      fontSize="9"
-                      fontFamily="monospace"
-                    >
-                      {e.kind}
-                    </text>
-                  </g>
-                );
-              })}
-
-              {/* ARTEX Card-Shaped Nodes */}
-              {filtered.nodes.map((n) => {
-                const p = layout.pos.get(n.id);
-                if (!p) return null;
-                const accent =
-                  n.severity === "critical"
-                    ? "#ef4444"
-                    : n.severity === "high"
-                      ? "#f97316"
-                      : LAYER_COLOR[n.layer];
-                const isSel = selectedNode?.id === n.id;
-
-                return (
-                  <g
-                    key={n.id}
-                    transform={`translate(${p.x}, ${p.y})`}
-                    style={{ cursor: "pointer" }}
-                    onClick={() => setSelectedNode(n)}
-                  >
-                    <rect
-                      width={CARD_W}
-                      height={CARD_H}
-                      rx={9}
-                      fill="var(--card)"
-                      stroke={isSel ? accent : "var(--border-strong)"}
-                      strokeWidth={isSel ? 2.2 : 1}
-                    />
-                    <rect x={0} y={0} width={5} height={CARD_H} rx={2.5} fill={accent} />
-                    <text
-                      x={14}
-                      y={21}
-                      fill={accent}
-                      fontSize="10"
-                      fontWeight="700"
-                      fontFamily="monospace"
-                    >
-                      {n.kind.toUpperCase()}
-                      {n.severity ? ` · ${n.severity.toUpperCase()}` : ""}
-                    </text>
-                    <text
-                      x={14}
-                      y={42}
-                      fill="var(--text)"
-                      fontSize="12"
-                      fontWeight="600"
-                    >
-                      {n.label.length > 24 ? n.label.slice(0, 22) + "…" : n.label}
-                    </text>
-                  </g>
-                );
-              })}
-            </svg>
-          )}
-
-          {/* Floating Bottom-Left Zoom Controls (ARTEX style) */}
-          <div
-            style={{
-              position: "fixed",
-              bottom: 22,
-              marginLeft: 16,
-              display: "flex",
-              flexDirection: "column",
-              gap: 4,
-              background: "var(--card)",
-              border: "1px solid var(--border)",
-              borderRadius: 9,
-              padding: 4,
-              boxShadow: "var(--shadow-sm)",
-            }}
-          >
-            <button className="icon-btn" style={{ border: "none" }} onClick={() => setZoom((z) => Math.min(1.5, z + 0.15))}>
-              <Plus size={14} />
-            </button>
-            <button className="icon-btn" style={{ border: "none" }} onClick={() => setZoom((z) => Math.max(0.6, z - 0.15))}>
-              <Minus size={14} />
-            </button>
-            <button className="icon-btn" style={{ border: "none" }} onClick={() => setZoom(1)}>
-              <Maximize2 size={13} />
-            </button>
           </div>
-        </div>
+        ) : (
+          <div style={{ flex: 1, minHeight: 0, position: "relative" }}>
+            {filtered.nodes.length === 0 ? (
+              <div style={{ padding: 48, textAlign: "center", color: "var(--text-muted)" }}>
+                {lang === "ru"
+                  ? "В графе Neo4j пока нет узлов (включите DEMO в шапке для примера графа атаки)."
+                  : "No attack graph nodes recorded in Neo4j yet (toggle DEMO in the top bar for a sample kill chain)."}
+              </div>
+            ) : (
+              <ReactFlow
+                nodes={rfNodes}
+                edges={rfEdges}
+                nodeTypes={NODE_TYPES}
+                onNodesChange={onNodesChange}
+                onEdgesChange={onEdgesChange}
+                onNodeClick={(_ev, node) => setSelectedNode(node.data.graphNode)}
+                onPaneClick={() => setSelectedNode(null)}
+                nodesDraggable
+                nodesConnectable={false}
+                panOnDrag
+                zoomOnScroll
+                minZoom={0.25}
+                maxZoom={2}
+                fitView
+                fitViewOptions={{ padding: 0.22 }}
+              >
+                <Background
+                  variant={BackgroundVariant.Dots}
+                  gap={20}
+                  size={1.25}
+                  color="var(--graph-dot)"
+                />
+
+                {/* ARTEX-style Floating Top-Left Legend Panel */}
+                <Panel position="top-left">
+                  <div
+                    style={{
+                      background: "var(--card)",
+                      border: "1px solid var(--border)",
+                      borderRadius: 10,
+                      padding: "8px 12px",
+                      boxShadow: "var(--shadow-sm)",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 6,
+                      fontSize: 11.5,
+                    }}
+                  >
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center" }}>
+                      {(
+                        [
+                          ["Host / Net", "#0ea5e9"],
+                          ["Service", "#6366f1"],
+                          ["Vulnerability", "#ef4444"],
+                          ["Credential", "#f59e0b"],
+                          ["AD / Cloud", "#8b5cf6"],
+                          ["Finding", "#10b981"],
+                        ] as const
+                      ).map(([lbl, col]) => (
+                        <span key={lbl} style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+                          <span style={{ width: 10, height: 10, borderRadius: 3, background: col }} />
+                          <span>{lbl}</span>
+                        </span>
+                      ))}
+                    </div>
+                    <div
+                      style={{
+                        display: "flex",
+                        flexWrap: "wrap",
+                        gap: 12,
+                        fontSize: 11,
+                        color: "var(--text-muted)",
+                        borderTop: "1px solid var(--border)",
+                        paddingTop: 5,
+                      }}
+                    >
+                      <span>
+                        <span style={{ color: "#6366f1", fontWeight: 700 }}>──</span> exposes / runs
+                      </span>
+                      <span>
+                        <span style={{ color: "#f59e0b", fontWeight: 700 }}>──</span> yields / auth
+                      </span>
+                      <span>
+                        <span style={{ color: "#ef4444", fontWeight: 700 }}>──</span> vuln / escalates
+                      </span>
+                      <span>
+                        <span style={{ color: "#10b981", fontWeight: 700 }}>──</span> verified
+                      </span>
+                    </div>
+                  </div>
+                </Panel>
+
+                {/* ARTEX-style Bottom-Left Controls (+, -, Fit) */}
+                <Controls position="bottom-left" showInteractive={false} />
+
+                {/* ARTEX-style Bottom-Right Interactive MiniMap */}
+                <MiniMap
+                  position="bottom-right"
+                  pannable
+                  zoomable
+                  nodeColor={(node) => (node.data as { accent?: string })?.accent || "#6366f1"}
+                  maskColor="rgba(100, 116, 139, 0.14)"
+                />
+              </ReactFlow>
+            )}
+          </div>
+        )}
       </div>
 
-      {/* Right Node Inspector */}
-      <aside className="opplan-drawer" style={{ width: 315 }}>
-        <div
-          style={{
-            padding: "12px 14px",
-            borderBottom: "1px solid var(--border)",
-            fontWeight: 600,
-            fontSize: 12.5,
-          }}
-        >
-          {lang === "ru" ? "Инспектор узла" : "Node Inspector"}
-        </div>
-        <div style={{ padding: 14, overflowY: "auto", flex: 1 }}>
-          {!selectedNode ? (
-            <div style={{ color: "var(--text-muted)", fontSize: 12.5 }}>
-              {lang === "ru"
-                ? "Нажмите на любую карточку узла в графе для просмотра свойств."
-                : "Click any node card in the graph to inspect properties."}
+      {/* Slide-in Right Node Inspector */}
+      {selectedNode && (
+        <aside className="opplan-drawer" style={{ width: 320 }}>
+          <div
+            style={{
+              padding: "12px 14px",
+              borderBottom: "1px solid var(--border)",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              fontWeight: 600,
+              fontSize: 12.5,
+            }}
+          >
+            <span>{lang === "ru" ? "Инспектор узла" : "Node Inspector"}</span>
+            <button className="icon-btn" style={{ width: 26, height: 26 }} onClick={() => setSelectedNode(null)}>
+              <X size={14} />
+            </button>
+          </div>
+          <div style={{ padding: 14, overflowY: "auto", flex: 1 }}>
+            <div style={{ display: "flex", gap: 6, marginBottom: 8, flexWrap: "wrap" }}>
+              <span className="status-pill">{selectedNode.kind}</span>
+              <span className="status-pill">{selectedNode.layer}</span>
+              {selectedNode.severity && (
+                <span className={`status-pill ${selectedNode.severity}`}>
+                  ● {selectedNode.severity}
+                </span>
+              )}
             </div>
-          ) : (
-            <>
-              <div style={{ display: "flex", gap: 6, marginBottom: 8, flexWrap: "wrap" }}>
-                <span className="status-pill">{selectedNode.kind}</span>
-                {selectedNode.severity && (
-                  <span className={`status-pill ${selectedNode.severity}`}>
-                    ● {selectedNode.severity}
-                  </span>
-                )}
-              </div>
-              <h3 style={{ margin: "0 0 10px", fontSize: 15 }}>{selectedNode.label}</h3>
-              <pre className="pre-code">{JSON.stringify(selectedNode.props, null, 2)}</pre>
+            <h3 style={{ margin: "0 0 10px", fontSize: 15, lineHeight: 1.35 }}>
+              {selectedNode.label}
+            </h3>
+            <pre className="pre-code">{JSON.stringify(selectedNode.props, null, 2)}</pre>
 
-              <div style={{ marginTop: 14, fontSize: 12, fontWeight: 600, color: "var(--text-dim)" }}>
-                {lang === "ru" ? "Связи узла:" : "Relationships:"}
-              </div>
-              <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 8 }}>
-                {(graph?.edges ?? [])
-                  .filter((e) => e.src === selectedNode.id || e.dst === selectedNode.id)
-                  .map((e) => {
-                    const otherId = e.src === selectedNode.id ? e.dst : e.src;
-                    const other = graph?.nodes.find((x) => x.id === otherId);
-                    const dir = e.src === selectedNode.id ? "→" : "←";
-                    return (
-                      <button
-                        key={e.id}
-                        className="btn btn-sm"
-                        style={{ justifyContent: "flex-start", fontFamily: "var(--mono)", fontSize: 11 }}
-                        onClick={() => other && setSelectedNode(other)}
-                      >
-                        {dir} {e.kind} {dir} {other?.label ?? otherId}
-                      </button>
-                    );
-                  })}
-              </div>
-            </>
-          )}
-        </div>
-      </aside>
+            <div style={{ marginTop: 14, fontSize: 12, fontWeight: 600, color: "var(--text-dim)" }}>
+              {lang === "ru" ? "Связи узла (нажмите для фокуса):" : "Relationships (click to focus):"}
+            </div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 8 }}>
+              {(graph?.edges ?? [])
+                .filter((e) => e.src === selectedNode.id || e.dst === selectedNode.id)
+                .map((e) => {
+                  const otherId = e.src === selectedNode.id ? e.dst : e.src;
+                  const other = graph?.nodes.find((x) => x.id === otherId);
+                  const dir = e.src === selectedNode.id ? "→" : "←";
+                  return (
+                    <button
+                      key={e.id}
+                      className="btn btn-sm"
+                      style={{
+                        justifyContent: "flex-start",
+                        textAlign: "left",
+                        fontFamily: "var(--mono)",
+                        fontSize: 11,
+                      }}
+                      onClick={() => focusNodeById(otherId)}
+                    >
+                      {dir} {e.kind} {dir} {other?.label ?? otherId}
+                    </button>
+                  );
+                })}
+            </div>
+          </div>
+        </aside>
+      )}
     </div>
+  );
+}
+
+export function GraphTab(props: Props) {
+  return (
+    <ReactFlowProvider>
+      <GraphCanvasInner {...props} />
+    </ReactFlowProvider>
   );
 }
