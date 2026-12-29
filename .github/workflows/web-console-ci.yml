@@ -1,0 +1,42 @@
+name: Web Console CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  web-console:
+    name: Web Console (Typecheck, Test, Build, Docker)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: clients/web/package-lock.json
+
+      - name: Install dependencies
+        working-directory: clients/web
+        run: npm ci
+
+      - name: TypeScript typecheck
+        working-directory: clients/web
+        run: npm run typecheck
+
+      - name: Unit & API integration tests
+        working-directory: clients/web
+        run: npm test
+
+      - name: Production Vite + Server build
+        working-directory: clients/web
+        run: npm run build
+
+      - name: Build production Docker image
+        run: docker build -t decepticon-web:ci ./clients/web

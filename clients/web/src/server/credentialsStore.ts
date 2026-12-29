@@ -109,7 +109,7 @@ export async function updateEnvFile(
     if (allowedKeys && !allowedKeys.has(k)) {
       throw new Error(`Unsupported credential key: ${k}`);
     }
-    if (!/^[A-Z][A-Z0-9_]{1,63}$/.test(k)) {
+    if (!/^[A-Z][A-Za-z0-9_]{1,63}$/.test(k)) {
       throw new Error(`Invalid env key name: ${k}`);
     }
     if (v === null) {
@@ -139,7 +139,7 @@ export async function updateEnvFile(
   const nextLines: string[] = [];
 
   for (const line of existingLines) {
-    const match = line.match(/^\s*#?\s*([A-Z][A-Z0-9_]*)\s*=/);
+    const match = line.match(/^\s*#?\s*([A-Z][A-Za-z0-9_]*)\s*=/);
     if (match && remaining.has(match[1])) {
       const key = match[1];
       const nextVal = remaining.get(key);

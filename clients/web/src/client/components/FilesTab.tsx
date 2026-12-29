@@ -107,6 +107,13 @@ export function FilesTab({ lang, engagementSlug, demoMode }: Props) {
           <button className="btn btn-sm" onClick={() => void loadDir("plan")}>
             plan/
           </button>
+          <a
+            className="btn btn-sm btn-primary"
+            style={{ width: "100%", marginTop: 4, textDecoration: "none", justifyContent: "center" }}
+            href={`/api/engagements/${encodeURIComponent(engagementSlug)}/archive`}
+          >
+            ⬇ {lang === "ru" ? "Скачать архив (.tar.gz)" : "Download Archive (.tar.gz)"}
+          </a>
         </div>
 
         <div className="thread-list">

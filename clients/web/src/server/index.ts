@@ -1,7 +1,9 @@
 import fs from "node:fs";
+import http from "node:http";
 import path from "node:path";
-import { createApp } from "./app.js";
+import { createAppBundle } from "./app.js";
 import { loadConfig } from "./config.js";
+import { attachSandboxWebSocket } from "./sandboxWs.js";
 
 function loadDotEnvIfPresent(): void {
   const envPath = path.resolve(process.cwd(), ".env");
@@ -28,9 +30,11 @@ function loadDotEnvIfPresent(): void {
 
 loadDotEnvIfPresent();
 const config = loadConfig();
-const app = createApp(config);
+const bundle = createAppBundle(config);
+const server = http.createServer(bundle.app);
+attachSandboxWebSocket(server, config, bundle.sandbox, bundle.demo, bundle.isDemoMode);
 
-app.listen(config.port, config.host, () => {
+server.listen(config.port, config.host, () => {
   const authNote = config.opPassword
     ? `Login enabled (user "${config.opUser}")`
     : "Localhost mode (no password set)";
@@ -41,7 +45,7 @@ app.listen(config.port, config.host, () => {
 ║  Web UI       : http://${config.host}:${config.port}
 ║  Auth         : ${authNote}
 ║  Runtime API  : ${config.decepticonApiUrl}
-║  Sandbox API  : ${config.sandboxUrl}
+║  Sandbox API  : ${config.sandboxUrl} (+ docker exec fallback)
 ║  Neo4j HTTP   : ${config.neo4jHttpUrl}
 ║  LiteLLM API  : ${config.litellmUrl}
 ╚════════════════════════════════════════════════════════════╝

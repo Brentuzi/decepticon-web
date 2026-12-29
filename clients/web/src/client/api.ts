@@ -367,6 +367,93 @@ export const api = {
       }`,
       { method: "DELETE" },
     ),
+  createTmuxSession: (name: string, engagement?: string) =>
+    jsonFetch<{ ok: boolean; name: string }>("/api/sandbox/sessions", {
+      method: "POST",
+      body: JSON.stringify({ name, engagement }),
+    }),
+  sendTmuxSignal: (name: string, signal: "C-c" | "C-d" | "C-l") =>
+    jsonFetch<{ ok: boolean }>(
+      `/api/sandbox/sessions/${encodeURIComponent(name)}/signal`,
+      {
+        method: "POST",
+        body: JSON.stringify({ signal }),
+      },
+    ),
+
+  getNotifications: () =>
+    jsonFetch<{
+      settings: {
+        enabled: boolean;
+        telegramConfigured: boolean;
+        telegramTokenHint: string;
+        telegramChatId: string;
+        discordConfigured: boolean;
+        discordUrlHint: string;
+        events: {
+          onQuestion: boolean;
+          onBudget: boolean;
+          onRunDone: boolean;
+          onError: boolean;
+        };
+      };
+    }>("/api/notifications"),
+
+  saveNotifications: (payload: {
+    enabled?: boolean;
+    telegramBotToken?: string | null;
+    telegramChatId?: string;
+    discordWebhookUrl?: string | null;
+    events?: {
+      onQuestion?: boolean;
+      onBudget?: boolean;
+      onRunDone?: boolean;
+      onError?: boolean;
+    };
+  }) =>
+    jsonFetch<{
+      ok: boolean;
+      settings: {
+        enabled: boolean;
+        telegramConfigured: boolean;
+        telegramTokenHint: string;
+        telegramChatId: string;
+        discordConfigured: boolean;
+        discordUrlHint: string;
+        events: {
+          onQuestion: boolean;
+          onBudget: boolean;
+          onRunDone: boolean;
+          onError: boolean;
+        };
+      };
+    }>("/api/notifications", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  testNotifications: () =>
+    jsonFetch<{
+      ok: boolean;
+      channels: {
+        telegram?: { ok: boolean; detail: string };
+        discord?: { ok: boolean; detail: string };
+      };
+    }>("/api/notifications/test", { method: "POST" }),
+
+  getAuditLog: (limit = 150, action?: string) =>
+    jsonFetch<{
+      entries: Array<{
+        ts: string;
+        actor: string;
+        action: string;
+        target?: string;
+        status: "ok" | "error";
+        detail?: string;
+      }>;
+    }>(
+      `/api/audit?limit=${limit}${action ? `&action=${encodeURIComponent(action)}` : ""}`,
+    ),
 };
 
 export async function streamThreadRun(params: {

@@ -10,6 +10,7 @@ import {
   Plus,
   Square,
   User,
+  X,
 } from "lucide-react";
 import type {
   ActiveQuestion,
@@ -40,6 +41,7 @@ interface Props {
   onClearInitial?: () => void;
   onBundlesChange: (b: BundleInfo[]) => void;
   onBudgetUpdate: (b: { spent: number; cap: number; pct: number } | null) => void;
+  onStreamStatusChange?: (status: { streaming: boolean; hasQuestion: boolean }) => void;
 }
 
 function InlineToolRow({ ev }: { ev: AgentEvent }) {
@@ -126,6 +128,7 @@ export function OperationsTab({
   initialPrompt,
   onClearInitial,
   onBudgetUpdate,
+  onStreamStatusChange,
 }: Props) {
   const [threads, setThreads] = useState<ThreadSummary[]>([]);
   const [agentFilter, setAgentFilter] = useState<string>("all");
@@ -138,6 +141,7 @@ export function OperationsTab({
   const [customAnswer, setCustomAnswer] = useState<string>("");
   const [selectedOptions, setSelectedOptions] = useState<string[]>([]);
   const [prompt, setPrompt] = useState<string>("");
+  const [queuedMessages, setQueuedMessages] = useState<string[]>([]);
   const [streaming, setStreaming] = useState<boolean>(false);
   const [paused, setPaused] = useState<boolean>(false);
   const [runId, setRunId] = useState<string | null>(null);
@@ -217,6 +221,19 @@ export function OperationsTab({
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [events.length, activeQuestion, streamingText.length]);
+
+  useEffect(() => {
+    onStreamStatusChange?.({ streaming, hasQuestion: Boolean(activeQuestion) });
+  }, [streaming, activeQuestion, onStreamStatusChange]);
+
+  // Auto-dispatch next queued prompt once the current turn finishes
+  useEffect(() => {
+    if (streaming || activeQuestion || paused || queuedMessages.length === 0) return;
+    const [next, ...rest] = queuedMessages;
+    setQueuedMessages(rest);
+    void runStream({ message: next });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [streaming, activeQuestion, paused, queuedMessages.length]);
 
   const handleNewThread = () => {
     if (streaming) return;
@@ -311,8 +328,12 @@ export function OperationsTab({
   const handleSend = async (e?: React.FormEvent) => {
     e?.preventDefault();
     const text = prompt.trim();
-    if (!text || streaming) return;
+    if (!text) return;
     setPrompt("");
+    if (streaming) {
+      setQueuedMessages((prev) => [...prev, text]);
+      return;
+    }
     setActiveQuestion(null);
     await runStream({ message: text });
   };
@@ -620,12 +641,38 @@ export function OperationsTab({
 
         {/* ARTEX-style Rounded Composer */}
         <div className="composer-wrap">
+          {queuedMessages.length > 0 && (
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 8 }}>
+              {queuedMessages.map((q, idx) => (
+                <span
+                  key={`${idx}-${q.slice(0, 12)}`}
+                  className="status-pill pending"
+                  style={{ gap: 6, maxWidth: 320 }}
+                >
+                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    #{idx + 1}: {q}
+                  </span>
+                  <button
+                    type="button"
+                    style={{ border: "none", background: "transparent", cursor: "pointer", padding: 0, display: "inline-flex" }}
+                    onClick={() => setQueuedMessages((prev) => prev.filter((_, i) => i !== idx))}
+                  >
+                    <X size={11} />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
           <form className="composer-box" onSubmit={(e) => void handleSend(e)}>
             <textarea
               placeholder={
-                lang === "ru"
-                  ? "Напишите задачу оркестратору, Enter для отправки…"
-                  : "Type a message, Enter to send…"
+                streaming
+                  ? lang === "ru"
+                    ? "Агент работает — введите следующее сообщение, чтобы поставить в очередь…"
+                    : "Agent running — type a follow-up to queue it…"
+                  : lang === "ru"
+                    ? "Напишите задачу оркестратору, Enter для отправки…"
+                    : "Type a message, Enter to send…"
               }
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
@@ -637,7 +684,12 @@ export function OperationsTab({
               }}
             />
             {streaming ? (
-              <div style={{ display: "flex", gap: 6 }}>
+              <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                {prompt.trim() && (
+                  <button type="submit" className="btn btn-sm" title="Queue next message">
+                    + Queue
+                  </button>
+                )}
                 <button
                   type="button"
                   className="btn btn-amber btn-sm"

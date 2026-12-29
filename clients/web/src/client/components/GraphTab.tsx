@@ -21,13 +21,17 @@ import "@xyflow/react/dist/style.css";
 import {
   Bug,
   Cloud,
+  Copy,
   Cpu,
   Crown,
+  Download,
   FileCode,
+  Flame,
   Globe,
   KeyRound,
   LayoutGrid,
   Network,
+  Radio,
   RefreshCw,
   Search,
   Server,
@@ -229,12 +233,94 @@ function AttackNodeCard({ data, selected }: NodeProps<AttackRFNode>) {
 const NODE_TYPES = { attackCard: AttackNodeCard };
 
 /**
+ * Finds shortest directed paths from entrypoints (in-degree 0 or Network/Domain/Host)
+ * to high-impact targets (CrownJewel, Finding, or severity === "critical").
+ */
+function computeCriticalPath(
+  nodes: GraphNode[],
+  edges: GraphEdge[],
+): { nodeIds: Set<string>; edgeIds: Set<string> } {
+  const nodeIds = new Set<string>();
+  const edgeIds = new Set<string>();
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const adj = new Map<string, GraphEdge[]>();
+  const inDeg = new Map<string, number>();
+
+  for (const n of nodes) {
+    adj.set(n.id, []);
+    inDeg.set(n.id, 0);
+  }
+  for (const e of edges) {
+    if (!byId.has(e.src) || !byId.has(e.dst)) continue;
+    adj.get(e.src)!.push(e);
+    inDeg.set(e.dst, (inDeg.get(e.dst) ?? 0) + 1);
+  }
+
+  const targetIds = new Set(
+    nodes
+      .filter(
+        (n) =>
+          n.kind === "CrownJewel" ||
+          n.kind === "Finding" ||
+          n.severity === "critical",
+      )
+      .map((n) => n.id),
+  );
+  if (targetIds.size === 0) return { nodeIds, edgeIds };
+
+  const startIds = nodes
+    .filter(
+      (n) =>
+        (inDeg.get(n.id) ?? 0) === 0 ||
+        n.kind === "Network" ||
+        n.kind === "Domain",
+    )
+    .map((n) => n.id);
+  if (startIds.length === 0) return { nodeIds, edgeIds };
+
+  // Multi-source BFS from entrypoints; trace back from every reachable target
+  const parent = new Map<string, { prevNode: string; edgeId: string }>();
+  const visited = new Set<string>(startIds);
+  const queue = [...startIds];
+
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    for (const edge of adj.get(cur) ?? []) {
+      if (!visited.has(edge.dst)) {
+        visited.add(edge.dst);
+        parent.set(edge.dst, { prevNode: cur, edgeId: edge.id });
+        queue.push(edge.dst);
+      }
+    }
+  }
+
+  for (const tid of targetIds) {
+    if (!visited.has(tid)) continue;
+    let cur: string | undefined = tid;
+    while (cur) {
+      nodeIds.add(cur);
+      const step = parent.get(cur);
+      if (!step) break;
+      edgeIds.add(step.edgeId);
+      cur = step.prevNode;
+    }
+  }
+
+  return { nodeIds, edgeIds };
+}
+
+/**
  * Computes a clean left-to-right topological DAG layout (safe against cycles)
  * so nodes flow cleanly across kill-chain columns without overlapping.
  */
 function buildReactFlowElements(
   nodes: GraphNode[],
   edges: GraphEdge[],
+  opts?: {
+    existingPositions?: Map<string, { x: number; y: number }>;
+    criticalPathOnly?: boolean;
+    critical?: { nodeIds: Set<string>; edgeIds: Set<string> };
+  },
 ): { rfNodes: AttackRFNode[]; rfEdges: RFEdge[] } {
   const idSet = new Set(nodes.map((n) => n.id));
   const outAdj = new Map<string, string[]>();
@@ -293,18 +379,29 @@ function buildReactFlowElements(
   const rfNodes: AttackRFNode[] = [];
 
   const maxColHeight = Math.max(...Array.from(cols.values(), (c) => c.length), 1);
+  const highlightMode = Boolean(
+    opts?.criticalPathOnly && opts.critical && opts.critical.nodeIds.size > 0,
+  );
 
   for (const [colIdx, list] of cols.entries()) {
     const colStartY = ((maxColHeight - list.length) * ROW_GAP) / 2;
     list.forEach((n, rowIdx) => {
       const meta = getNodeMeta(n.kind, n.layer, n.severity);
+      const prevPos = opts?.existingPositions?.get(n.id);
+      const onPath = !highlightMode || opts!.critical!.nodeIds.has(n.id);
       rfNodes.push({
         id: n.id,
         type: "attackCard",
-        position: {
+        position: prevPos ?? {
           x: colIdx * COL_GAP + 40,
           y: colStartY + rowIdx * ROW_GAP + 40,
         },
+        style: highlightMode
+          ? {
+              opacity: onPath ? 1 : 0.24,
+              transition: "opacity 0.2s",
+            }
+          : undefined,
         data: { graphNode: n, accent: meta.color },
       });
     });
@@ -313,18 +410,24 @@ function buildReactFlowElements(
   const rfEdges: RFEdge[] = edges
     .filter((e) => idSet.has(e.src) && idSet.has(e.dst))
     .map((e) => {
-      const color = getEdgeColor(e.kind);
+      const onPath = Boolean(highlightMode && opts!.critical!.edgeIds.has(e.id));
+      const color = onPath ? "#ef4444" : getEdgeColor(e.kind);
       return {
         id: e.id,
         source: e.src,
         target: e.dst,
         label: e.kind.toLowerCase().replace(/_/g, " "),
         type: "default",
-        animated: e.kind.includes("ESCALATE") || e.kind.includes("YIELD"),
-        style: { stroke: color, strokeWidth: 1.75 },
+        animated: onPath || e.kind.includes("ESCALATE") || e.kind.includes("YIELD"),
+        style: {
+          stroke: color,
+          strokeWidth: onPath ? 2.8 : 1.75,
+          opacity: highlightMode ? (onPath ? 1 : 0.16) : 1,
+        },
         labelStyle: {
-          fill: "var(--text-muted)",
+          fill: onPath ? "#ef4444" : "var(--text-muted)",
           fontSize: 10,
+          fontWeight: onPath ? 700 : 400,
           fontFamily: "var(--mono)",
         },
         labelBgStyle: {
@@ -351,11 +454,14 @@ function GraphCanvasInner({ lang, engagementSlug, demoMode }: Props) {
   const [filterLayer, setFilterLayer] = useState<string>("all");
   const [search, setSearch] = useState<string>("");
   const [viewMode, setViewMode] = useState<"graph" | "table">("graph");
+  const [highlightCritical, setHighlightCritical] = useState<boolean>(false);
+  const [liveSync, setLiveSync] = useState<boolean>(false);
+  const [copiedCypher, setCopiedCypher] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
   const [rfNodes, setRfNodes, onNodesChange] = useNodesState<AttackRFNode>([]);
   const [rfEdges, setRfEdges, onEdgesChange] = useEdgesState<RFEdge>([]);
-  const { fitView, setCenter, getNode } = useReactFlow();
+  const { fitView, setCenter, getNode, getNodes } = useReactFlow();
 
   const loadGraph = useCallback(async () => {
     setError(null);
@@ -370,6 +476,12 @@ function GraphCanvasInner({ lang, engagementSlug, demoMode }: Props) {
   useEffect(() => {
     void loadGraph();
   }, [loadGraph, demoMode]);
+
+  useEffect(() => {
+    if (!liveSync) return;
+    const timer = setInterval(() => void loadGraph(), 10000);
+    return () => clearInterval(timer);
+  }, [liveSync, loadGraph]);
 
   const filtered = useMemo(() => {
     if (!graph) return { nodes: [], edges: [] };
@@ -391,21 +503,61 @@ function GraphCanvasInner({ lang, engagementSlug, demoMode }: Props) {
     return { nodes, edges };
   }, [graph, filterLayer, search]);
 
-  const applyAutoLayout = useCallback(() => {
-    const { rfNodes: nextNodes, rfEdges: nextEdges } = buildReactFlowElements(
-      filtered.nodes,
-      filtered.edges,
-    );
-    setRfNodes(nextNodes);
-    setRfEdges(nextEdges);
-    setTimeout(() => {
-      void fitView({ padding: 0.22, duration: 280 });
-    }, 40);
-  }, [filtered.nodes, filtered.edges, setRfNodes, setRfEdges, fitView]);
+  const critical = useMemo(
+    () => computeCriticalPath(filtered.nodes, filtered.edges),
+    [filtered.nodes, filtered.edges],
+  );
+
+  const applyLayout = useCallback(
+    (preservePositions: boolean) => {
+      const posMap = preservePositions
+        ? new Map(getNodes().map((n) => [n.id, n.position]))
+        : undefined;
+      const { rfNodes: nextNodes, rfEdges: nextEdges } = buildReactFlowElements(
+        filtered.nodes,
+        filtered.edges,
+        {
+          existingPositions: posMap,
+          criticalPathOnly: highlightCritical,
+          critical,
+        },
+      );
+      setRfNodes(nextNodes);
+      setRfEdges(nextEdges);
+      if (!preservePositions) {
+        setTimeout(() => {
+          void fitView({ padding: 0.22, duration: 280 });
+        }, 40);
+      }
+    },
+    [filtered.nodes, filtered.edges, highlightCritical, critical, setRfNodes, setRfEdges, fitView, getNodes],
+  );
 
   useEffect(() => {
-    applyAutoLayout();
-  }, [applyAutoLayout]);
+    // Preserve dragged positions when graph refreshes in Live Sync or Critical Path toggles
+    const hasExisting = getNodes().length > 0;
+    applyLayout(hasExisting);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filtered.nodes, filtered.edges, highlightCritical, critical]);
+
+  const exportJson = () => {
+    const blob = new Blob([JSON.stringify(filtered, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `attack-graph-${engagementSlug || "all"}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const copyCypher = async () => {
+    const q = engagementSlug
+      ? `MATCH (n)-[r]->(m) WHERE n.engagement = "${engagementSlug}" RETURN n, r, m LIMIT 300;`
+      : `MATCH (n)-[r]->(m) RETURN n, r, m LIMIT 300;`;
+    await navigator.clipboard.writeText(q).catch(() => {});
+    setCopiedCypher(true);
+    setTimeout(() => setCopiedCypher(false), 1800);
+  };
 
   const focusNodeById = (nodeId: string) => {
     const found = graph?.nodes.find((n) => n.id === nodeId) ?? null;
@@ -490,10 +642,33 @@ function GraphCanvasInner({ lang, engagementSlug, demoMode }: Props) {
           </div>
 
           {viewMode === "graph" && (
-            <button className="btn btn-sm" onClick={applyAutoLayout}>
-              <LayoutGrid size={13} /> {lang === "ru" ? "Выровнять" : "Auto-layout"}
-            </button>
+            <>
+              <button
+                className={`btn btn-sm ${highlightCritical ? "btn-danger" : ""}`}
+                title="Highlight shortest paths to Crown Jewels / Critical Vulnerabilities"
+                onClick={() => setHighlightCritical((v) => !v)}
+              >
+                <Flame size={13} /> {lang === "ru" ? "Крит. путь" : "Critical Path"}
+              </button>
+              <button
+                className={`btn btn-sm ${liveSync ? "btn-primary" : ""}`}
+                title="Refresh from Neo4j every 10s while preserving dragged positions"
+                onClick={() => setLiveSync((v) => !v)}
+              >
+                <Radio size={13} /> {liveSync ? "Live 10s" : "Live Sync"}
+              </button>
+              <button className="btn btn-sm" onClick={() => applyLayout(false)}>
+                <LayoutGrid size={13} /> {lang === "ru" ? "Выровнять" : "Auto-layout"}
+              </button>
+            </>
           )}
+
+          <button className="btn btn-sm" title="Export JSON" onClick={exportJson}>
+            <Download size={13} /> JSON
+          </button>
+          <button className="btn btn-sm" title="Copy Neo4j Cypher query" onClick={() => void copyCypher()}>
+            <Copy size={13} /> {copiedCypher ? "Copied!" : "Cypher"}
+          </button>
 
           <button className="btn btn-sm" onClick={() => void loadGraph()}>
             <RefreshCw size={13} />

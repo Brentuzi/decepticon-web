@@ -1,7 +1,9 @@
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import express, { type Express, type Request, type Response } from "express";
+import express, { type Express, type NextFunction, type Request, type Response } from "express";
 import type { RoEDocument, SystemHealth } from "../shared/types.js";
+import { AuditLogger } from "./auditLog.js";
 import { createAuthHandlers } from "./auth.js";
 import { parseEnvFile, type AppConfig } from "./config.js";
 import {
@@ -16,8 +18,16 @@ import { testCredentialKey } from "./keyTester.js";
 import { LiteLLMClient } from "./litellmClient.js";
 import { LLMProfileStore, PROVIDER_PRESETS } from "./llmProfileStore.js";
 import { Neo4jGraphClient } from "./neo4jClient.js";
+import { NotificationService } from "./notifications.js";
 import { buildHtmlAssessmentReport } from "./reportExporter.js";
 import { SandboxWorkspaceClient } from "./sandboxClient.js";
+
+export interface AppRuntimeBundle {
+  app: Express;
+  sandbox: SandboxWorkspaceClient;
+  demo: DemoEngine;
+  isDemoMode: () => boolean;
+}
 
 interface ActiveRunRecord {
   threadId: string;
@@ -26,7 +36,7 @@ interface ActiveRunRecord {
   abortController: AbortController;
 }
 
-export function createApp(config: AppConfig): Express {
+export function createAppBundle(config: AppConfig): AppRuntimeBundle {
   const app = express();
   app.disable("x-powered-by");
   app.use((_req, res, next) => {
@@ -37,6 +47,30 @@ export function createApp(config: AppConfig): Express {
   });
   app.use(express.json({ limit: "1mb" }));
 
+  // Defense-in-depth CSRF Origin verification on browser mutating requests
+  const csrfOriginGuard = (req: Request, res: Response, next: NextFunction): void => {
+    if (req.method === "GET" || req.method === "HEAD" || req.method === "OPTIONS") {
+      next();
+      return;
+    }
+    const origin = req.headers.origin;
+    const host = req.headers.host;
+    if (origin && host) {
+      try {
+        const originHost = new URL(origin).host;
+        if (originHost !== host) {
+          res.status(403).json({ error: "CSRF check failed: cross-origin mutation rejected." });
+          return;
+        }
+      } catch {
+        res.status(403).json({ error: "CSRF check failed: invalid Origin header." });
+        return;
+      }
+    }
+    next();
+  };
+  app.use("/api", csrfOriginGuard);
+
   const auth = createAuthHandlers(config);
   const runtime = new DecepticonRuntimeClient(config);
   const neo4j = new Neo4jGraphClient(config);
@@ -44,6 +78,8 @@ export function createApp(config: AppConfig): Express {
   const litellm = new LiteLLMClient(config);
   const llmProfiles = new LLMProfileStore(config);
   const docker = new DockerStackManager(config);
+  const notifier = new NotificationService(config);
+  const audit = new AuditLogger(config);
   const demo = new DemoEngine();
 
   let demoMode = config.demoDefault;
@@ -51,7 +87,18 @@ export function createApp(config: AppConfig): Express {
 
   // ── Public Auth Endpoints ─────────────────────────────────────
   app.get("/api/auth/me", auth.handleMe);
-  app.post("/api/auth/login", auth.handleLogin);
+  app.post("/api/auth/login", (req, res) => {
+    const actor = String((req.body as { username?: string } | undefined)?.username || config.opUser);
+    res.on("finish", () => {
+      void audit.record({
+        actor,
+        action: "auth.login",
+        status: res.statusCode < 400 ? "ok" : "error",
+        detail: res.statusCode < 400 ? "Authenticated" : `HTTP ${res.statusCode}`,
+      });
+    });
+    auth.handleLogin(req, res);
+  });
   app.post("/api/auth/logout", auth.handleLogout);
 
   // Protect everything else under /api/*
@@ -123,6 +170,12 @@ export function createApp(config: AppConfig): Express {
         DECEPTICON_QUANTUM_API_TOKEN: config.decepticonApiKey,
       });
 
+      void audit.record({
+        actor: config.opUser,
+        action: "credentials.update",
+        target: changed.join(",") || "none",
+        status: "ok",
+      });
       res.json({ ok: true, changed, items });
     } catch (err) {
       res.status(400).json({
@@ -167,6 +220,12 @@ export function createApp(config: AppConfig): Express {
       config.opPassword = newPassword;
       auth.issueSessionCookie(req, res, nextUser);
 
+      void audit.record({
+        actor: nextUser,
+        action: "auth.credentials.update",
+        target: nextUser,
+        status: "ok",
+      });
       res.json({ ok: true, user: nextUser });
     } catch (err) {
       res.status(400).json({
@@ -198,6 +257,12 @@ export function createApp(config: AppConfig): Express {
   app.post("/api/llm/profiles", async (req: Request, res: Response) => {
     try {
       const profile = await llmProfiles.create(req.body ?? {});
+      void audit.record({
+        actor: config.opUser,
+        action: "llm.profile.create",
+        target: `${profile.provider}/${profile.model}`,
+        status: "ok",
+      });
       res.status(201).json({ profile });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : "Failed to create profile" });
@@ -207,6 +272,12 @@ export function createApp(config: AppConfig): Express {
   app.put("/api/llm/profiles/:id", async (req: Request, res: Response) => {
     try {
       const profile = await llmProfiles.update(String(req.params.id), req.body ?? {});
+      void audit.record({
+        actor: config.opUser,
+        action: "llm.profile.update",
+        target: profile.name,
+        status: "ok",
+      });
       res.json({ profile });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : "Failed to update profile" });
@@ -216,6 +287,12 @@ export function createApp(config: AppConfig): Express {
   app.delete("/api/llm/profiles/:id", async (req: Request, res: Response) => {
     try {
       const profiles = await llmProfiles.remove(String(req.params.id));
+      void audit.record({
+        actor: config.opUser,
+        action: "llm.profile.delete",
+        target: String(req.params.id),
+        status: "ok",
+      });
       res.json({ profiles });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : "Failed to delete profile" });
@@ -225,6 +302,12 @@ export function createApp(config: AppConfig): Express {
   app.post("/api/llm/profiles/:id/activate", async (req: Request, res: Response) => {
     try {
       const profiles = await llmProfiles.activate(String(req.params.id));
+      void audit.record({
+        actor: config.opUser,
+        action: "llm.profile.activate",
+        target: String(req.params.id),
+        status: "ok",
+      });
       res.json({ profiles });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : "Failed to activate profile" });
@@ -300,6 +383,12 @@ export function createApp(config: AppConfig): Express {
     }
     try {
       const out = await docker.controlContainer(name, action);
+      void audit.record({
+        actor: config.opUser,
+        action: `docker.container.${action}`,
+        target: name,
+        status: "ok",
+      });
       res.json(out);
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : "Container action failed" });
@@ -314,6 +403,12 @@ export function createApp(config: AppConfig): Express {
     }
     try {
       const job = await docker.runStackAction(action);
+      void audit.record({
+        actor: config.opUser,
+        action: `docker.stack.${action}`,
+        target: "decepticon",
+        status: "ok",
+      });
       res.json({ ok: true, job });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : "Stack action failed" });
@@ -450,6 +545,12 @@ export function createApp(config: AppConfig): Express {
     try {
       const roe = req.body as RoEDocument;
       const created = await sandbox.provisionEngagementRoe(roe);
+      void audit.record({
+        actor: config.opUser,
+        action: "engagement.create",
+        target: created.slug,
+        status: "ok",
+      });
       res.status(201).json({ engagement: created });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : "Failed to create engagement" });
@@ -622,7 +723,20 @@ export function createApp(config: AppConfig): Express {
             sendSse("run", { runId: rid });
           },
           onDelta: (delta) => sendSse("ai_delta", { delta }),
-          onEvent: (ev) => sendSse("agent_event", ev),
+          onEvent: (ev) => {
+            if (ev.type === "ask_user_question") {
+              notifier.notifyEvent(
+                "onQuestion",
+                `Operator Decision Needed (${engagement || assistantId})`,
+                ev.content,
+              );
+            } else if (ev.type === "budget" && ev.budget && ev.budget.pct >= 80) {
+              notifier.notifyEvent("onBudget", "Budget Warning", ev.content);
+            } else if (ev.type === "error") {
+              notifier.notifyEvent("onError", `Run Error (${assistantId})`, ev.content);
+            }
+            sendSse("agent_event", ev);
+          },
         });
       } else {
         await runtime.streamRun({
@@ -641,10 +755,34 @@ export function createApp(config: AppConfig): Express {
             sendSse("run", { runId: rid });
           },
           onDelta: (delta) => sendSse("ai_delta", { delta }),
-          onEvent: (ev) => sendSse("agent_event", ev),
+          onEvent: (ev) => {
+            if (ev.type === "ask_user_question") {
+              notifier.notifyEvent(
+                "onQuestion",
+                `Operator Decision Needed (${engagement || assistantId})`,
+                ev.content,
+              );
+            } else if (ev.type === "budget" && ev.budget && ev.budget.pct >= 80) {
+              notifier.notifyEvent("onBudget", "Budget Warning", ev.content);
+            } else if (ev.type === "error") {
+              notifier.notifyEvent("onError", `Run Error (${assistantId})`, ev.content);
+            }
+            sendSse("agent_event", ev);
+          },
         });
       }
       sendSse("done", { ok: true });
+      notifier.notifyEvent(
+        "onRunDone",
+        `Run Finished (${assistantId})`,
+        `Thread ${threadId.slice(0, 10)} completed (${engagement || "unscoped"}).`,
+      );
+      void audit.record({
+        actor: config.opUser,
+        action: "thread.run",
+        target: `${assistantId}:${threadId.slice(0, 10)}`,
+        status: "ok",
+      });
     } catch (err) {
       if (!abortController.signal.aborted) {
         sendSse("agent_event", {
@@ -781,6 +919,89 @@ export function createApp(config: AppConfig): Express {
     }
   });
 
+  // ── Notifications (Telegram / Discord) & Audit Log ────────────
+  app.get("/api/notifications", async (_req: Request, res: Response) => {
+    const settings = await notifier.getPublicSettings();
+    res.json({ settings });
+  });
+
+  app.post("/api/notifications", async (req: Request, res: Response) => {
+    try {
+      const settings = await notifier.updateSettings(req.body ?? {});
+      void audit.record({ actor: config.opUser, action: "notifications.update", status: "ok" });
+      res.json({ ok: true, settings });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Invalid settings" });
+    }
+  });
+
+  app.post("/api/notifications/test", async (_req: Request, res: Response) => {
+    const result = await notifier.sendTest();
+    void audit.record({
+      actor: config.opUser,
+      action: "notifications.test",
+      status: result.ok ? "ok" : "error",
+    });
+    res.json(result);
+  });
+
+  app.get("/api/audit", async (req: Request, res: Response) => {
+    const limit = Math.min(Number.parseInt(String(req.query.limit ?? "150"), 10) || 150, 500);
+    const filter = typeof req.query.action === "string" ? req.query.action : undefined;
+    const entries = await audit.list(limit, filter);
+    res.json({ entries });
+  });
+
+  // ── Engagement Full Archive Export (.tar.gz) ──────────────────
+  app.get("/api/engagements/:slug/archive", async (req: Request, res: Response) => {
+    const slug = String(req.params.slug);
+    try {
+      const engDir = sandbox.resolveEngagementHostDir(slug);
+      if (!fs.existsSync(engDir)) {
+        res.status(404).json({ error: `Engagement directory "${slug}" not found on disk.` });
+        return;
+      }
+      res.setHeader("Content-Type", "application/gzip");
+      res.setHeader("Content-Disposition", `attachment; filename="decepticon-${slug}.tar.gz"`);
+      const tar = spawn("tar", ["-czf", "-", "-C", path.dirname(engDir), path.basename(engDir)]);
+      tar.stdout.pipe(res);
+      tar.on("error", () => {
+        if (!res.headersSent) res.status(500).json({ error: "tar binary unavailable" });
+      });
+      void audit.record({ actor: config.opUser, action: "engagement.archive", target: slug, status: "ok" });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Archive failed" });
+    }
+  });
+
+  // ── Kali Sandbox Extra Controls (Create Session / Signal) ─────
+  app.post("/api/sandbox/sessions", async (req: Request, res: Response) => {
+    const { name = "ops", engagement } = (req.body ?? {}) as { name?: string; engagement?: string };
+    try {
+      if (!demoMode) {
+        await sandbox.createTmuxSession(name, engagement);
+      }
+      void audit.record({ actor: config.opUser, action: "sandbox.session.create", target: name, status: "ok" });
+      res.status(201).json({ ok: true, name });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Failed to create session" });
+    }
+  });
+
+  app.post("/api/sandbox/sessions/:name/signal", async (req: Request, res: Response) => {
+    const name = String(req.params.name);
+    const sig = req.body?.signal === "C-d" ? "C-d" : req.body?.signal === "C-l" ? "C-l" : "C-c";
+    try {
+      if (!demoMode) {
+        await sandbox.sendTmuxSignal(name, sig);
+      }
+      void audit.record({ actor: config.opUser, action: `sandbox.signal.${sig}`, target: name, status: "ok" });
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(502).json({ error: err instanceof Error ? err.message : "Signal failed" });
+    }
+  });
+
   // ── Production Static SPA Serving ─────────────────────────────
   const clientDist = path.resolve(process.cwd(), "dist", "client");
   if (fs.existsSync(clientDist)) {
@@ -794,5 +1015,14 @@ export function createApp(config: AppConfig): Express {
     });
   }
 
-  return app;
+  return {
+    app,
+    sandbox,
+    demo,
+    isDemoMode: () => demoMode,
+  };
+}
+
+export function createApp(config: AppConfig): Express {
+  return createAppBundle(config).app;
 }

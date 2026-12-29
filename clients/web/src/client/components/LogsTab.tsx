@@ -1,7 +1,16 @@
 import { useEffect, useState } from "react";
-import { Download, Play, RefreshCw, RotateCw, Search, Square } from "lucide-react";
+import { Download, Play, RefreshCw, RotateCw, Search, Shield, Square } from "lucide-react";
 import { api } from "../api.js";
 import type { Lang } from "../i18n.js";
+
+interface AuditEntry {
+  ts: string;
+  actor: string;
+  action: string;
+  target?: string;
+  status: "ok" | "error";
+  detail?: string;
+}
 
 interface ContainerInfo {
   id: string;
@@ -26,6 +35,9 @@ interface Props {
 }
 
 export function LogsTab({ lang }: Props) {
+  const [subTab, setSubTab] = useState<"containers" | "audit">("containers");
+  const [auditEntries, setAuditEntries] = useState<AuditEntry[]>([]);
+  const [auditFilter, setAuditFilter] = useState<string>("");
   const [available, setAvailable] = useState(false);
   const [composeExists, setComposeExists] = useState(false);
   const [containers, setContainers] = useState<ContainerInfo[]>([]);
@@ -65,10 +77,27 @@ export function LogsTab({ lang }: Props) {
     }
   };
 
+  const loadAudit = async (filter = auditFilter) => {
+    try {
+      const res = await api.getAuditLog(200, filter.trim() || undefined);
+      setAuditEntries(res.entries);
+    } catch {
+      setAuditEntries([]);
+    }
+  };
+
   useEffect(() => {
     void loadContainers();
+    void loadAudit("");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (subTab === "audit") {
+      void loadAudit(auditFilter);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [subTab, auditFilter]);
 
   useEffect(() => {
     if (available && selectedContainer) {
@@ -147,30 +176,136 @@ export function LogsTab({ lang }: Props) {
           </p>
         </div>
 
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-          <button
-            className="btn btn-primary"
-            disabled={!available || !composeExists || job?.running}
-            onClick={() => void handleStackAction("up")}
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+          <div
+            style={{
+              display: "inline-flex",
+              padding: 2,
+              borderRadius: 8,
+              border: "1px solid var(--border)",
+              background: "var(--bg-subtle)",
+              gap: 2,
+            }}
           >
-            <Play size={14} /> {lang === "ru" ? "Запустить Decepticon" : "Start Stack"}
-          </button>
-          <button
-            className="btn"
-            disabled={!available || !composeExists || job?.running}
-            onClick={() => void handleStackAction("restart")}
-          >
-            <RotateCw size={14} /> {lang === "ru" ? "Перезапустить" : "Restart Stack"}
-          </button>
-          <button
-            className="btn btn-danger"
-            disabled={!available || !composeExists || job?.running}
-            onClick={() => void handleStackAction("down")}
-          >
-            <Square size={13} /> {lang === "ru" ? "Остановить стек" : "Stop Stack"}
-          </button>
+            <button
+              className="btn btn-sm"
+              style={{
+                border: "none",
+                background: subTab === "containers" ? "var(--card)" : "transparent",
+                fontWeight: subTab === "containers" ? 600 : 500,
+              }}
+              onClick={() => setSubTab("containers")}
+            >
+              {lang === "ru" ? "Контейнеры и Логи" : "Containers & Logs"}
+            </button>
+            <button
+              className="btn btn-sm"
+              style={{
+                border: "none",
+                background: subTab === "audit" ? "var(--card)" : "transparent",
+                fontWeight: subTab === "audit" ? 600 : 500,
+              }}
+              onClick={() => setSubTab("audit")}
+            >
+              <Shield size={12} /> {lang === "ru" ? "Аудит действий" : "Audit Log"}
+            </button>
+          </div>
+          {subTab === "containers" && (
+            <>
+              <button
+                className="btn btn-primary"
+                disabled={!available || !composeExists || job?.running}
+                onClick={() => void handleStackAction("up")}
+              >
+                <Play size={14} /> {lang === "ru" ? "Запустить Decepticon" : "Start Stack"}
+              </button>
+              <button
+                className="btn"
+                disabled={!available || !composeExists || job?.running}
+                onClick={() => void handleStackAction("restart")}
+              >
+                <RotateCw size={14} /> {lang === "ru" ? "Перезапустить" : "Restart Stack"}
+              </button>
+              <button
+                className="btn btn-danger"
+                disabled={!available || !composeExists || job?.running}
+                onClick={() => void handleStackAction("down")}
+              >
+                <Square size={13} /> {lang === "ru" ? "Остановить стек" : "Stop Stack"}
+              </button>
+            </>
+          )}
         </div>
       </div>
+
+      {subTab === "audit" ? (
+        <div className="table-card">
+          <div
+            style={{
+              padding: "11px 16px",
+              borderBottom: "1px solid var(--border)",
+              display: "flex",
+              gap: 10,
+              alignItems: "center",
+            }}
+          >
+            <strong>
+              {lang === "ru" ? "Журнал аудита оператора" : "Operator Audit Log"} ({auditEntries.length})
+            </strong>
+            <input
+              className="input"
+              style={{ maxWidth: 260, marginLeft: "auto" }}
+              placeholder={lang === "ru" ? "Фильтр по действию (auth, docker, llm…)" : "Filter action (auth, docker, llm…)"}
+              value={auditFilter}
+              onChange={(e) => setAuditFilter(e.target.value)}
+            />
+            <button className="btn btn-sm" onClick={() => void loadAudit(auditFilter)}>
+              <RefreshCw size={12} />
+            </button>
+          </div>
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>Timestamp</th>
+                <th>Actor</th>
+                <th>Action</th>
+                <th>Target</th>
+                <th>Status</th>
+                <th>Detail</th>
+              </tr>
+            </thead>
+            <tbody>
+              {auditEntries.length === 0 ? (
+                <tr>
+                  <td colSpan={6} style={{ textAlign: "center", padding: 24, color: "var(--text-muted)" }}>
+                    {lang === "ru" ? "Записей аудита пока нет." : "No audit entries recorded yet."}
+                  </td>
+                </tr>
+              ) : (
+                auditEntries.map((e, idx) => (
+                  <tr key={`${e.ts}-${idx}`}>
+                    <td style={{ fontFamily: "var(--mono)", fontSize: 11.5, color: "var(--text-muted)" }}>
+                      {new Date(e.ts).toLocaleString()}
+                    </td>
+                    <td style={{ fontWeight: 600 }}>{e.actor}</td>
+                    <td style={{ fontFamily: "var(--mono)", fontSize: 12 }}>{e.action}</td>
+                    <td style={{ fontFamily: "var(--mono)", fontSize: 12, color: "var(--text-dim)" }}>
+                      {e.target || "—"}
+                    </td>
+                    <td>
+                      <span className={`status-pill ${e.status === "ok" ? "confirmed" : "critical"}`}>
+                        ● {e.status}
+                      </span>
+                    </td>
+                    <td style={{ fontSize: 12, color: "var(--text-muted)" }}>{e.detail || "—"}</td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <>
 
       {error && (
         <div
@@ -361,6 +496,8 @@ export function LogsTab({ lang }: Props) {
           {filteredLogs || "(no log output yet)"}
         </div>
       </div>
+        </>
+      )}
     </div>
   );
 }

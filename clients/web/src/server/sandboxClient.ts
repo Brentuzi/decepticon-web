@@ -1,5 +1,7 @@
+import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { promisify } from "node:util";
 import type {
   EngagementSummary,
   FindingItem,
@@ -11,6 +13,8 @@ import type {
 import { isValidSlug, machineScopeTargets, validateRoeDocument } from "../shared/roe.js";
 import type { AppConfig } from "./config.js";
 
+const execFileAsync = promisify(execFile);
+
 const PLANNING_DOCS = [
   "threat-profile.json",
   "conops.json",
@@ -20,6 +24,8 @@ const PLANNING_DOCS = [
   "abort.json",
   "cleanup.json",
 ];
+
+const SANDBOX_CONTAINER = "decepticon-sandbox";
 
 export class SandboxWorkspaceClient {
   constructor(private readonly config: AppConfig) {}
@@ -34,48 +40,107 @@ export class SandboxWorkspaceClient {
     return h;
   }
 
+  private async isDockerSandboxRunning(): Promise<boolean> {
+    try {
+      const { stdout } = await execFileAsync(
+        "docker",
+        ["inspect", "-f", "{{.State.Running}}", SANDBOX_CONTAINER],
+        { timeout: 2500 },
+      );
+      return stdout.trim() === "true";
+    } catch {
+      return false;
+    }
+  }
+
+  private async execViaDocker(
+    command: string,
+    timeoutSec = 10,
+  ): Promise<{ output: string; exitCode: number | null }> {
+    try {
+      const { stdout, stderr } = await execFileAsync(
+        "docker",
+        ["exec", SANDBOX_CONTAINER, "bash", "-lc", command],
+        { timeout: timeoutSec * 1000, maxBuffer: 4 * 1024 * 1024 },
+      );
+      return { output: `${stdout}${stderr}`, exitCode: 0 };
+    } catch (err: unknown) {
+      const e = err as { stdout?: string; stderr?: string; code?: number; message?: string };
+      return {
+        output: `${e.stdout ?? ""}${e.stderr ?? ""}` || e.message || "docker exec failed",
+        exitCode: typeof e.code === "number" ? e.code : 1,
+      };
+    }
+  }
+
+  /**
+   * Dual-mode health probe:
+   * 1. HTTP Sandbox Daemon (main / Quantum on :8080)
+   * 2. Native `docker exec decepticon-sandbox` fallback (published v2.2.2)
+   */
   async probeHealth(): Promise<ServiceProbe> {
     const start = Date.now();
     try {
       const res = await fetch(`${this.config.sandboxUrl}/docs`, {
         headers: this.headers(),
-        signal: AbortSignal.timeout(3000),
+        signal: AbortSignal.timeout(2000),
       });
+      if (res.ok) {
+        return {
+          ok: true,
+          url: this.config.sandboxUrl,
+          latencyMs: Date.now() - start,
+          detail: "Kali HTTP Daemon Online",
+        };
+      }
+    } catch {
+      // Fall through to v2.2.2 docker exec probe
+    }
+
+    if (await this.isDockerSandboxRunning()) {
       return {
-        ok: res.ok,
-        url: this.config.sandboxUrl,
+        ok: true,
+        url: `docker://${SANDBOX_CONTAINER}`,
         latencyMs: Date.now() - start,
-        detail: res.ok ? "Kali Daemon Online" : `HTTP ${res.status}`,
-      };
-    } catch (err) {
-      return {
-        ok: false,
-        url: this.config.sandboxUrl,
-        latencyMs: Date.now() - start,
-        detail: err instanceof Error ? err.message : "Unreachable",
+        detail: "Kali Container Online (v2.2.2 docker exec)",
       };
     }
+
+    return {
+      ok: false,
+      url: this.config.sandboxUrl,
+      latencyMs: Date.now() - start,
+      detail: "Sandbox daemon & container offline",
+    };
   }
 
   async executeInSandbox(
     command: string,
     timeoutSec = 10,
   ): Promise<{ output: string; exitCode: number | null }> {
-    const res = await fetch(`${this.config.sandboxUrl}/execute`, {
-      method: "POST",
-      headers: this.headers(),
-      body: JSON.stringify({ command, timeout: timeoutSec }),
-      signal: AbortSignal.timeout((timeoutSec + 3) * 1000),
-    });
-    if (!res.ok) {
-      const txt = await res.text().catch(() => "");
-      throw new Error(`Sandbox /execute HTTP ${res.status}: ${txt}`);
+    try {
+      const res = await fetch(`${this.config.sandboxUrl}/execute`, {
+        method: "POST",
+        headers: this.headers(),
+        body: JSON.stringify({ command, timeout: timeoutSec }),
+        signal: AbortSignal.timeout((timeoutSec + 2) * 1000),
+      });
+      if (res.ok) {
+        const body = (await res.json()) as { output?: string; exit_code?: number | null };
+        return {
+          output: body.output ?? "",
+          exitCode: body.exit_code ?? null,
+        };
+      }
+    } catch {
+      // Fall back to docker exec for v2.2.2
     }
-    const body = (await res.json()) as { output?: string; exit_code?: number | null };
-    return {
-      output: body.output ?? "",
-      exitCode: body.exit_code ?? null,
-    };
+
+    if (await this.isDockerSandboxRunning()) {
+      return this.execViaDocker(command, timeoutSec);
+    }
+
+    throw new Error("Kali Sandbox is unreachable (neither :8080 daemon nor decepticon-sandbox container is running).");
   }
 
   async listTmuxSessions(): Promise<TmuxSessionInfo[]> {
@@ -103,16 +168,37 @@ export class SandboxWorkspaceClient {
     return sessions;
   }
 
-  async captureTmuxPane(sessionName = "main", lines = 180): Promise<string> {
+  async captureTmuxPane(sessionName = "main", lines = 180, preserveAnsi = false): Promise<string> {
     if (!/^[a-zA-Z0-9_.:-]+$/.test(sessionName)) {
       throw new Error("Invalid tmux session name.");
     }
     const safeLines = Math.min(Math.max(lines, 20), 1000);
+    const ansiFlag = preserveAnsi ? "-e " : "";
     const { output } = await this.executeInSandbox(
-      `tmux capture-pane -pt "${sessionName}" -S -${safeLines} 2>&1 || echo "[tmux session '${sessionName}' is not active]"`,
+      `tmux has-session -t "${sessionName}" 2>/dev/null || tmux new-session -d -s "${sessionName}" -c /workspace 2>/dev/null || true; tmux capture-pane ${ansiFlag}-pt "${sessionName}" -S -${safeLines} 2>&1`,
       6,
     );
     return output;
+  }
+
+  async createTmuxSession(session: string, engagement?: string): Promise<void> {
+    if (!/^[a-zA-Z0-9_.:-]+$/.test(session)) {
+      throw new Error("Invalid tmux session name.");
+    }
+    const dir = engagement
+      ? `${this.config.containerWorkspaceRoot}/${engagement}`
+      : this.config.containerWorkspaceRoot;
+    await this.executeInSandbox(
+      `mkdir -p "${dir}" 2>/dev/null || true; tmux has-session -t "${session}" 2>/dev/null || tmux new-session -d -s "${session}" -c "${dir}"`,
+      6,
+    );
+  }
+
+  async sendTmuxSignal(session: string, key: "C-c" | "C-d" | "C-l"): Promise<void> {
+    if (!/^[a-zA-Z0-9_.:-]+$/.test(session)) {
+      throw new Error("Invalid tmux session name.");
+    }
+    await this.executeInSandbox(`tmux send-keys -t "${session}" ${key} 2>/dev/null || true`, 5);
   }
 
   async executeTmuxCommand(params: {
@@ -128,23 +214,39 @@ export class SandboxWorkspaceClient {
       ? `${this.config.containerWorkspaceRoot}/${params.engagement}`
       : this.config.containerWorkspaceRoot;
 
-    const res = await fetch(`${this.config.sandboxUrl}/execute_tmux`, {
-      method: "POST",
-      headers: this.headers(),
-      body: JSON.stringify({
-        session: params.session,
-        command: params.command,
-        is_input: Boolean(params.isInput),
-        timeout: 15,
-        workspace_path: workspacePath,
-      }),
-      signal: AbortSignal.timeout(20000),
-    });
-    if (!res.ok) {
-      const txt = await res.text().catch(() => "");
-      throw new Error(`Sandbox /execute_tmux HTTP ${res.status}: ${txt}`);
+    // Try HTTP daemon first
+    try {
+      const res = await fetch(`${this.config.sandboxUrl}/execute_tmux`, {
+        method: "POST",
+        headers: this.headers(),
+        body: JSON.stringify({
+          session: params.session,
+          command: params.command,
+          is_input: Boolean(params.isInput),
+          timeout: 15,
+          workspace_path: workspacePath,
+        }),
+        signal: AbortSignal.timeout(18000),
+      });
+      if (res.ok) {
+        return (await res.json()) as { output: string; background?: boolean };
+      }
+    } catch {
+      // Fallback to v2.2.2 docker exec tmux send-keys
     }
-    return (await res.json()) as { output: string; background?: boolean };
+
+    if (await this.isDockerSandboxRunning()) {
+      const b64 = Buffer.from(params.command, "utf-8").toString("base64");
+      await this.execViaDocker(
+        `tmux has-session -t "${params.session}" 2>/dev/null || tmux new-session -d -s "${params.session}" -c "${workspacePath}" 2>/dev/null || tmux new-session -d -s "${params.session}"; CMD=$(printf '%s' '${b64}' | base64 -d); tmux send-keys -t "${params.session}" -l -- "$CMD"; tmux send-keys -t "${params.session}" Enter`,
+        8,
+      );
+      await new Promise((r) => setTimeout(r, 250));
+      const captured = await this.captureTmuxPane(params.session, 80, false);
+      return { output: captured, background: false };
+    }
+
+    throw new Error("Kali Sandbox is unreachable.");
   }
 
   async killTmuxSession(session: string, engagement?: string): Promise<void> {
@@ -155,21 +257,28 @@ export class SandboxWorkspaceClient {
       ? `${this.config.containerWorkspaceRoot}/${engagement}`
       : this.config.containerWorkspaceRoot;
 
-    const res = await fetch(`${this.config.sandboxUrl}/kill_session`, {
-      method: "POST",
-      headers: this.headers(),
-      body: JSON.stringify({ session, workspace_path: workspacePath }),
-      signal: AbortSignal.timeout(6000),
-    });
-    if (!res.ok) {
-      const txt = await res.text().catch(() => "");
-      throw new Error(`Sandbox /kill_session HTTP ${res.status}: ${txt}`);
+    try {
+      const res = await fetch(`${this.config.sandboxUrl}/kill_session`, {
+        method: "POST",
+        headers: this.headers(),
+        body: JSON.stringify({ session, workspace_path: workspacePath }),
+        signal: AbortSignal.timeout(4000),
+      });
+      if (res.ok) return;
+    } catch {
+      // Fallback to docker exec
     }
+
+    if (await this.isDockerSandboxRunning()) {
+      await this.execViaDocker(`tmux kill-session -t "${session}" 2>/dev/null || true`, 5);
+      return;
+    }
+    throw new Error("Kali Sandbox is unreachable.");
   }
 
   // ── Host Workspace & RoE Provisioning ─────────────────────────
 
-  private resolveEngagementHostDir(slug: string): string {
+  resolveEngagementHostDir(slug: string): string {
     if (!isValidSlug(slug)) {
       throw new Error(`Invalid engagement slug: "${slug}"`);
     }
@@ -245,11 +354,6 @@ export class SandboxWorkspaceClient {
     return summaries.sort((a, b) => a.slug.localeCompare(b.slug));
   }
 
-  /**
-   * Create-only provisioning of `plan/roe.json` for an engagement workspace,
-   * preserving Decepticon's operator scope immutability rule and syncing to
-   * the sandbox container if reachable.
-   */
   async provisionEngagementRoe(roe: RoEDocument): Promise<EngagementSummary> {
     const check = validateRoeDocument(roe);
     if (!check.valid) {
@@ -282,7 +386,6 @@ export class SandboxWorkspaceClient {
     const serialized = JSON.stringify(roe, null, 2) + "\n";
     await fs.writeFile(roePath, serialized, { encoding: "utf-8", flag: "wx" });
 
-    // Best-effort upload to sandbox daemon when online (for remote/unmounted sandboxes)
     try {
       const containerRoePath = `${this.config.containerWorkspaceRoot}/${slug}/plan/roe.json`;
       await fetch(`${this.config.sandboxUrl}/upload_files`, {
@@ -296,7 +399,7 @@ export class SandboxWorkspaceClient {
             },
           ],
         }),
-        signal: AbortSignal.timeout(4000),
+        signal: AbortSignal.timeout(3000),
       });
     } catch {
       // Host bind-mount already handles local Docker setups

@@ -332,5 +332,44 @@ describe("Express Gateway API, Auth, RoE Provisioning & Demo Stream", () => {
     expect(streamRes.status).toBe(200);
     expect(streamRes.text).toContain("event: agent_event");
     expect(streamRes.text).toContain("ask_user_question");
+
+    // CSRF Origin guard rejects cross-origin mutations
+    const csrfRes = await agent
+      .post("/api/mode")
+      .set("Origin", "https://evil.example.com")
+      .send({ demo: false });
+    expect(csrfRes.status).toBe(403);
+
+    // Notifications validation & masking
+    const badDiscord = await agent
+      .post("/api/notifications")
+      .send({ discordWebhookUrl: "https://evil.example.com/hook" });
+    expect(badDiscord.status).toBe(400);
+
+    const savedNotif = await agent.post("/api/notifications").send({
+      enabled: true,
+      telegramBotToken: "123456:SECRET_TELEGRAM_TOKEN",
+      telegramChatId: "-100999888",
+      discordWebhookUrl: "https://discord.com/api/webhooks/12345/abcdef12345",
+      events: { onQuestion: true, onBudget: false },
+    });
+    expect(savedNotif.status).toBe(200);
+    expect(savedNotif.body.settings.telegramConfigured).toBe(true);
+    expect(savedNotif.body.settings.telegramTokenHint).not.toContain("SECRET_TELEGRAM_TOKEN");
+    expect(savedNotif.body.settings.discordConfigured).toBe(true);
+
+    // Audit log recorded previous operator mutations
+    const auditRes = await agent.get("/api/audit?limit=50");
+    expect(auditRes.status).toBe(200);
+    const actions = (auditRes.body.entries as Array<{ action: string }>).map((e) => e.action);
+    expect(actions).toContain("credentials.update");
+    expect(actions).toContain("engagement.create");
+    expect(actions).toContain("notifications.update");
+
+    // Engagement archive returns gzip tar stream for real workspace dir
+    const archiveRes = await agent.get("/api/engagements/lab-target/archive");
+    expect(archiveRes.status).toBe(200);
+    expect(archiveRes.headers["content-type"]).toContain("application/gzip");
+    expect(archiveRes.headers["content-disposition"]).toContain("decepticon-lab-target.tar.gz");
   }, 15000);
 });

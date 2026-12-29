@@ -224,6 +224,13 @@ export class DockerStackManager {
     if (!current.NEO4J_PASSWORD) needed.NEO4J_PASSWORD = gen("neo4j-");
     if (!current.LITELLM_MASTER_KEY) needed.LITELLM_MASTER_KEY = gen("sk-decepticon-");
     if (!current.DECEPTICON_PROFILE) needed.DECEPTICON_PROFILE = "eco";
+    // VPS-friendly Neo4j memory caps so Decepticon coexists safely on 8GB hosts
+    if (!current.NEO4J_server_memory_heap_max__size) {
+      needed.NEO4J_server_memory_heap_max__size = "512m";
+    }
+    if (!current.NEO4J_server_memory_pagecache_size) {
+      needed.NEO4J_server_memory_pagecache_size = "256m";
+    }
 
     if (Object.keys(needed).length > 0) {
       await updateEnvFile(envPath, needed);
@@ -274,9 +281,19 @@ export class DockerStackManager {
       logs: `$ docker ${args.join(" ")}\n`,
     };
 
+    // Keep a minimal clean env so decepticon-web's own empty env vars
+    // (e.g. NEO4J_PASSWORD="", LITELLM_MASTER_KEY="", WEB_PORT) never shadow
+    // values loaded by `docker compose --env-file`.
+    const cleanEnv: NodeJS.ProcessEnv = {
+      PATH: process.env.PATH,
+      HOME: process.env.HOME,
+      USER: process.env.USER,
+      DOCKER_HOST: process.env.DOCKER_HOST,
+    };
+
     const child = spawn("docker", args, {
       cwd: path.dirname(composeFile),
-      env: process.env,
+      env: cleanEnv,
     });
 
     const append = (chunk: Buffer) => {

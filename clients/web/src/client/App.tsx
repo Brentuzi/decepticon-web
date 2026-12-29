@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { Suspense, lazy, useEffect, useState } from "react";
 import {
   Bot,
   Bug,
@@ -27,18 +27,42 @@ import type {
 } from "../shared/types.js";
 import { api } from "./api.js";
 import { AgentsTab } from "./components/AgentsTab.js";
-import { CredentialsTab } from "./components/CredentialsTab.js";
 import { DashboardTab } from "./components/DashboardTab.js";
 import { FilesTab } from "./components/FilesTab.js";
 import { FindingsTab } from "./components/FindingsTab.js";
-import { GraphTab } from "./components/GraphTab.js";
-import { LogsTab } from "./components/LogsTab.js";
 import { OperationsTab } from "./components/OperationsTab.js";
-import { SandboxTab } from "./components/SandboxTab.js";
 import { ScopeTab } from "./components/ScopeTab.js";
 import { SystemTab } from "./components/SystemTab.js";
 import { TasksTab } from "./components/TasksTab.js";
 import { TEXT, type Lang } from "./i18n.js";
+
+const GraphTab = lazy(() =>
+  import("./components/GraphTab.js").then((m) => ({ default: m.GraphTab })),
+);
+const SandboxTab = lazy(() =>
+  import("./components/SandboxTab.js").then((m) => ({ default: m.SandboxTab })),
+);
+const CredentialsTab = lazy(() =>
+  import("./components/CredentialsTab.js").then((m) => ({ default: m.CredentialsTab })),
+);
+const LogsTab = lazy(() =>
+  import("./components/LogsTab.js").then((m) => ({ default: m.LogsTab })),
+);
+
+const VALID_TABS = new Set([
+  "dashboard",
+  "chat",
+  "tasks",
+  "findings",
+  "graph",
+  "sandbox",
+  "scope",
+  "files",
+  "agents",
+  "credentials",
+  "logs",
+  "system",
+] as const);
 
 type ActiveTab =
   | "dashboard"
@@ -53,6 +77,20 @@ type ActiveTab =
   | "credentials"
   | "logs"
   | "system";
+
+function readTabFromHash(): ActiveTab {
+  const raw = window.location.hash.replace(/^#\/?/, "").split("?")[0].trim().toLowerCase();
+  if (raw === "llm") return "credentials";
+  return VALID_TABS.has(raw as ActiveTab) ? (raw as ActiveTab) : "dashboard";
+}
+
+function LazyFallback() {
+  return (
+    <div style={{ padding: 32, color: "var(--text-muted)", fontSize: 13 }}>
+      Loading module…
+    </div>
+  );
+}
 
 export function App() {
   const [lang, setLang] = useState<Lang>("en");
@@ -73,10 +111,14 @@ export function App() {
   const [loginPass, setLoginPass] = useState("");
   const [loginErr, setLoginErr] = useState<string | null>(null);
 
-  const [activeTab, setActiveTab] = useState<ActiveTab>("dashboard");
+  const [activeTab, setActiveTab] = useState<ActiveTab>(() => readTabFromHash());
   const [chatThreadId, setChatThreadId] = useState<string | null>(null);
   const [chatAssistantId, setChatAssistantId] = useState<string | null>(null);
   const [chatPrompt, setChatPrompt] = useState<string | null>(null);
+  const [chatStatus, setChatStatus] = useState<{ streaming: boolean; hasQuestion: boolean }>({
+    streaming: false,
+    hasQuestion: false,
+  });
 
   const [health, setHealth] = useState<SystemHealth | null>(null);
   const [assistants, setAssistants] = useState<AssistantInfo[]>([]);
@@ -88,6 +130,20 @@ export function App() {
   const [selectedEngagement, setSelectedEngagement] = useState<EngagementSummary | null>(null);
   const [findingsCount, setFindingsCount] = useState<number>(0);
   const [budget, setBudget] = useState<{ spent: number; cap: number; pct: number } | null>(null);
+
+  const navigateTab = (tab: ActiveTab) => {
+    setActiveTab(tab);
+    const nextHash = `#/${tab}`;
+    if (window.location.hash !== nextHash) {
+      window.location.hash = nextHash;
+    }
+  };
+
+  useEffect(() => {
+    const onHash = () => setActiveTab(readTabFromHash());
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
@@ -223,10 +279,17 @@ export function App() {
     id: ActiveTab;
     label: string;
     icon: React.ReactNode;
-    badge?: number;
+    badge?: string | number;
+    badgeTone?: "running" | "warn";
   }> = [
     { id: "dashboard", label: lang === "ru" ? "Дашборд" : "Dashboard", icon: <LayoutDashboard size={16} /> },
-    { id: "chat", label: lang === "ru" ? "Чат" : "Chat", icon: <MessageSquare size={16} /> },
+    {
+      id: "chat",
+      label: lang === "ru" ? "Чат" : "Chat",
+      icon: <MessageSquare size={16} />,
+      badge: chatStatus.hasQuestion ? "!" : chatStatus.streaming ? "●" : undefined,
+      badgeTone: chatStatus.hasQuestion ? "warn" : chatStatus.streaming ? "running" : undefined,
+    },
     { id: "tasks", label: lang === "ru" ? "Задачи" : "Tasks", icon: <ListChecks size={16} /> },
     {
       id: "findings",
@@ -291,12 +354,23 @@ export function App() {
               key={item.id}
               className={`nav-item ${activeTab === item.id ? "active" : ""}`}
               title={item.label}
-              onClick={() => setActiveTab(item.id)}
+              onClick={() => navigateTab(item.id)}
             >
               {item.icon}
               {!sidebarCollapsed && <span>{item.label}</span>}
               {!sidebarCollapsed && item.badge !== undefined && (
-                <span className="nav-badge">{item.badge}</span>
+                <span
+                  className="nav-badge"
+                  style={
+                    item.badgeTone === "running"
+                      ? { background: "#10b981", color: "#fff" }
+                      : item.badgeTone === "warn"
+                        ? { background: "#f59e0b", color: "#fff" }
+                        : undefined
+                  }
+                >
+                  {item.badge}
+                </span>
               )}
             </button>
           ))}
@@ -309,7 +383,7 @@ export function App() {
               key={item.id}
               className={`nav-item ${activeTab === item.id ? "active" : ""}`}
               title={item.label}
-              onClick={() => setActiveTab(item.id)}
+              onClick={() => navigateTab(item.id)}
             >
               {item.icon}
               {!sidebarCollapsed && <span>{item.label}</span>}
@@ -403,21 +477,15 @@ export function App() {
 
         {/* Active Page View */}
         <div style={{ flex: 1, minHeight: 0, display: "flex", overflow: "hidden" }}>
-          {activeTab === "dashboard" && (
-            <DashboardTab
-              lang={lang}
-              engagement={selectedEngagement}
-              health={health}
-              demoMode={isDemo}
-              onNavigate={(tab) => setActiveTab(tab as ActiveTab)}
-              onOpenThread={(tid) => {
-                setChatThreadId(tid);
-                setActiveTab("chat");
-              }}
-            />
-          )}
-
-          {activeTab === "chat" && (
+          {/* Keep OperationsTab permanently mounted so switching tabs never drops SSE runs */}
+          <div
+            style={{
+              display: activeTab === "chat" ? "flex" : "none",
+              width: "100%",
+              height: "100%",
+              minHeight: 0,
+            }}
+          >
             <OperationsTab
               lang={lang}
               engagement={selectedEngagement}
@@ -437,6 +505,21 @@ export function App() {
               }}
               onBundlesChange={setBundles}
               onBudgetUpdate={setBudget}
+              onStreamStatusChange={setChatStatus}
+            />
+          </div>
+
+          {activeTab === "dashboard" && (
+            <DashboardTab
+              lang={lang}
+              engagement={selectedEngagement}
+              health={health}
+              demoMode={isDemo}
+              onNavigate={(tab) => navigateTab(tab as ActiveTab)}
+              onOpenThread={(tid) => {
+                setChatThreadId(tid);
+                navigateTab("chat");
+              }}
             />
           )}
 
@@ -447,11 +530,11 @@ export function App() {
               demoMode={isDemo}
               onOpenThread={(tid) => {
                 setChatThreadId(tid);
-                setActiveTab("chat");
+                navigateTab("chat");
               }}
               onNewTask={() => {
                 setChatThreadId(null);
-                setActiveTab("chat");
+                navigateTab("chat");
               }}
             />
           )}
@@ -465,25 +548,29 @@ export function App() {
                 setChatThreadId(null);
                 setChatAssistantId(aid);
                 setChatPrompt(promptText);
-                setActiveTab("chat");
+                navigateTab("chat");
               }}
             />
           )}
 
           {activeTab === "graph" && (
-            <GraphTab
-              lang={lang}
-              engagementSlug={selectedEngagement?.slug}
-              demoMode={isDemo}
-            />
+            <Suspense fallback={<LazyFallback />}>
+              <GraphTab
+                lang={lang}
+                engagementSlug={selectedEngagement?.slug}
+                demoMode={isDemo}
+              />
+            </Suspense>
           )}
 
           {activeTab === "sandbox" && (
-            <SandboxTab
-              lang={lang}
-              engagementSlug={selectedEngagement?.slug}
-              demoMode={isDemo}
-            />
+            <Suspense fallback={<LazyFallback />}>
+              <SandboxTab
+                lang={lang}
+                engagementSlug={selectedEngagement?.slug}
+                demoMode={isDemo}
+              />
+            </Suspense>
           )}
 
           {activeTab === "scope" && (
@@ -493,7 +580,7 @@ export function App() {
               selected={selectedEngagement}
               onSelect={(eng) => {
                 setSelectedEngagement(eng);
-                setActiveTab("chat");
+                navigateTab("chat");
               }}
               onCreated={(eng) => {
                 setEngagements((prev) => [...prev.filter((x) => x.slug !== eng.slug), eng]);
@@ -522,20 +609,26 @@ export function App() {
               onLaunchAgent={(aid) => {
                 setChatAssistantId(aid);
                 setChatThreadId(null);
-                setActiveTab("chat");
+                navigateTab("chat");
               }}
             />
           )}
 
           {activeTab === "credentials" && (
-            <CredentialsTab
-              lang={lang}
-              onUserUpdated={(user) => setCurrentUser(user)}
-              onProfilesChanged={setLlmProfiles}
-            />
+            <Suspense fallback={<LazyFallback />}>
+              <CredentialsTab
+                lang={lang}
+                onUserUpdated={(user) => setCurrentUser(user)}
+                onProfilesChanged={setLlmProfiles}
+              />
+            </Suspense>
           )}
 
-          {activeTab === "logs" && <LogsTab lang={lang} />}
+          {activeTab === "logs" && (
+            <Suspense fallback={<LazyFallback />}>
+              <LogsTab lang={lang} />
+            </Suspense>
+          )}
 
           {activeTab === "system" && (
             <SystemTab
@@ -569,7 +662,7 @@ export function App() {
                   key={item.id}
                   className="nav-item"
                   onClick={() => {
-                    setActiveTab(item.id);
+                    navigateTab(item.id);
                     setCmdOpen(false);
                   }}
                 >
