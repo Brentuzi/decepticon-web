@@ -1,0 +1,19 @@
+Decepticon Web Edition
+======================
+
+This repository is a community edition based on BitterSecurity/Decepticon:
+  Upstream: https://github.com/BitterSecurity/Decepticon
+  Original Copyright: Copyright 2025 BitterSecurity
+  License: Apache License 2.0 (see LICENSE and THIRD_PARTY_LICENSES.md)
+
+Summary of modifications in this edition (Apache-2.0 Section 4(b)):
+  1. Added `clients/web/` — a standalone, self-hosted React + TypeScript + Express
+     Operator Web Console and Security Gateway for managing Decepticon over a browser.
+  2. Added `docker-compose.web.yml` at the repository root to deploy the Web Console
+     alongside the Decepticon Docker stack.
+  3. Replaced the root `README.md` with an English overview covering both the Web
+     Console and the bundled Decepticon runtime (original upstream README preserved
+     at `UPSTREAM_README.md`).
+
+This project is an independent community distribution and is not affiliated with
+or endorsed by BitterSecurity.
